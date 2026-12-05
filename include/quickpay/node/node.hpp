@@ -173,6 +173,7 @@ private:
         std::mutex sync_mu;
         std::deque<std::string> sync_queue;
         std::set<std::string> inflight_blocks;
+        std::chrono::steady_clock::time_point last_sync_activity = std::chrono::steady_clock::now();
     };
 
     NodeConfig config_;

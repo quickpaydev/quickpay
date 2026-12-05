@@ -199,14 +199,21 @@ void QuickPayNode::accept_loop() {
                     if (!p->alive.load() || !p->info.handshake_ok) continue;
                     if (local_h < p->info.height) {
                         std::lock_guard<std::mutex> slk(p->sync_mu);
+                        if ((!p->sync_queue.empty() || !p->inflight_blocks.empty()) &&
+                            (now - p->last_sync_activity >= std::chrono::seconds(15))) {
+                            p->sync_queue.clear();
+                            p->inflight_blocks.clear();
+                            p->last_sync_activity = now;
+                        }
                         if (p->sync_queue.empty() && p->inflight_blocks.empty()) {
                             behind_peers.push_back(p);
                         }
                     }
                 }
             }
+            uint64_t req_from = (local_h > 0) ? (local_h - 1) : 0;
             for (const auto& p : behind_peers) {
-                request_blocks_from_peer(p, local_h);
+                request_blocks_from_peer(p, req_from);
             }
         }
         TcpStream client = p2p_listener_.accept_one(150);
@@ -505,6 +512,9 @@ bool QuickPayNode::handle_peer_message(const std::shared_ptr<PeerConn>& peer, co
                             peer->sync_queue.push_back(id);
                         }
                     }
+                    if (!needed.empty()) {
+                        peer->last_sync_activity = std::chrono::steady_clock::now();
+                    }
                 }
                 pump_peer_sync(peer);
             } else {
@@ -629,6 +639,7 @@ bool QuickPayNode::handle_peer_message(const std::shared_ptr<PeerConn>& peer, co
                 if (!arrived_hash.empty()) {
                     peer->inflight_blocks.erase(arrived_hash);
                 }
+                peer->last_sync_activity = std::chrono::steady_clock::now();
                 bool in_batch_sync = !peer->sync_queue.empty() || !peer->inflight_blocks.empty();
                 if (!in_batch_sync &&
                     !missing_parent.empty() &&
@@ -789,6 +800,9 @@ void QuickPayNode::pump_peer_sync(const std::shared_ptr<PeerConn>& peer) {
             if (peer->inflight_blocks.insert(h).second) {
                 to_request.push_back(std::move(h));
             }
+        }
+        if (!to_request.empty()) {
+            peer->last_sync_activity = std::chrono::steady_clock::now();
         }
     }
     for (const auto& h : to_request) {
