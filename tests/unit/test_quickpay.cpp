@@ -335,6 +335,28 @@ static void test_qr_payment_protocol_and_bmp() {
     scanned.counter_sign_recipient(sk_b, bytes_to_hex(pk_b));
     assert(scanned.verify_signature());
 
+    JsonObject compact_obj = scanned.to_rpc_json_object();
+    assert(compact_obj.size() == 2);
+    assert(compact_obj.count("payload") == 1 && compact_obj.count("sig") == 1);
+    assert(compact_obj.at("payload").as_string().rfind("QPQR1:", 0) == 0);
+    assert(compact_obj.at("sig").as_string() == scanned.sig);
+    P2PTxQKH decoded_compact = P2PTxQKH::from_json(JsonValue(compact_obj));
+    assert(decoded_compact.tx_id() == scanned.tx_id());
+    assert(decoded_compact.from == alice && decoded_compact.to == bob);
+    assert(decoded_compact.amount == Decimal::parse("20.00000000"));
+    assert(decoded_compact.script == P2PTxQKH::QR_MUTUAL_SCRIPT);
+    assert(decoded_compact.verify_signature());
+
+    JsonObject bad_compact = compact_obj;
+    bad_compact["sig"] = JsonValue(std::string(scanned.sig.size(), '0'));
+    bool bad_compact_threw = false;
+    try {
+        P2PTxQKH::from_json(JsonValue(bad_compact));
+    } catch (...) {
+        bad_compact_threw = true;
+    }
+    assert(bad_compact_threw);
+
     Block blk6 = Block::mine(
         "02", "1", 6, chain.tip().header.block_hash, t0 + 60,
         alice, Decimal::parse("100.00000000"), "0", {scanned});

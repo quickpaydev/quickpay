@@ -1140,29 +1140,25 @@ private:
                     const auto& btxs = bo.at("txs").as_array();
                     for (const auto& item : btxs) {
                         const auto& bt = item.as_object();
-                        if (bt.count("tx_id") && bt.at("tx_id").as_string() == tx_id) {
+                        if (bt.count("payload") && bt.count("sig")) {
+                            P2PTxQKH parsed;
+                            try {
+                                parsed = P2PTxQKH::from_json(item);
+                            } catch (...) {
+                                continue;
+                            }
+                            if (parsed.tx_id() == tx_id) {
+                                fee_str = format_qp_amount_str(parsed.fee.to_string()).toStdString();
+                                nonce_str = std::to_string(parsed.nonce);
+                                script_str = parsed.script + " (Quick Pay Barcode Mutual)";
+                                raw_json = JsonValue(parsed.to_rpc_json_object()).dump_canonical();
+                                break;
+                            }
+                        } else if (bt.count("tx_id") && bt.at("tx_id").as_string() == tx_id) {
                             fee_str = format_qp_amount_str(bt.at("fee").as_string()).toStdString();
                             nonce_str = std::to_string(bt.at("nonce").as_int());
-                            std::string sc = bt.at("script").as_string();
-                            if (sc == P2PTxQKH::QR_MUTUAL_SCRIPT) {
-                                script_str = sc + " (Quick Pay Barcode Mutual)";
-                                P2PTxQKH parsed;
-                                parsed.from = bt.at("from").as_string();
-                                parsed.to = bt.at("to").as_string();
-                                parsed.amount = Decimal::parse(bt.at("amount").as_string());
-                                parsed.fee = Decimal::parse(bt.at("fee").as_string());
-                                parsed.nonce = static_cast<uint64_t>(bt.at("nonce").as_int());
-                                parsed.script = sc;
-                                parsed.pubkey = bt.at("pubkey").as_string();
-                                parsed.sig = bt.at("sig").as_string();
-                                JsonObject compact;
-                                compact["payload"] = JsonValue(parsed.to_qr_payload());
-                                compact["sig"] = JsonValue(parsed.sig);
-                                raw_json = JsonValue(std::move(compact)).dump_canonical();
-                            } else {
-                                script_str = sc;
-                                raw_json = item.dump_canonical();
-                            }
+                            script_str = bt.at("script").as_string();
+                            raw_json = item.dump_canonical();
                             break;
                         }
                     }

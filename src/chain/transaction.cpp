@@ -34,6 +34,16 @@ JsonObject P2PTxQKH::to_json_object() const {
     return obj;
 }
 
+JsonObject P2PTxQKH::to_rpc_json_object() const {
+    if (is_qr_mutual()) {
+        JsonObject obj;
+        obj["payload"] = JsonValue(to_qr_payload());
+        obj["sig"] = JsonValue(sig);
+        return obj;
+    }
+    return to_json_object();
+}
+
 std::string P2PTxQKH::canonical_json() const {
     return JsonValue(to_json_object()).dump_canonical();
 }
@@ -219,8 +229,23 @@ P2PTxQKH P2PTxQKH::from_json(const JsonValue& val) {
         throw std::invalid_argument("P2PTxQKH must be a JSON object");
     }
     const auto& obj = val.as_object();
+    if (obj.size() == 2 && obj.count("payload") && obj.count("sig")) {
+        const auto& p_val = obj.at("payload");
+        const auto& s_val = obj.at("sig");
+        if (!p_val.is_string() || !s_val.is_string()) {
+            throw std::invalid_argument("Compact QPQR1 JSON fields 'payload' and 'sig' must be strings");
+        }
+        P2PTxQKH tx = P2PTxQKH::from_qr_payload(p_val.as_string());
+        if (!tx.is_qr_mutual()) {
+            throw std::invalid_argument("Compact QPQR1 JSON payload requires script 515201");
+        }
+        if (tx.sig != s_val.as_string()) {
+            throw std::invalid_argument("Signature mismatch between QPQR1 payload and sig field");
+        }
+        return tx;
+    }
     if (obj.size() != 8) {
-        throw std::invalid_argument("P2PTxQKH must have exactly 8 fields");
+        throw std::invalid_argument("P2PTxQKH must have 8 fields or compact QPQR1 {payload, sig}");
     }
 
     auto require_str = [&](const char* key) -> const std::string& {

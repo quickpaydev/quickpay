@@ -29,6 +29,7 @@ struct P2PTxQKH {
     std::vector<uint8_t> signing_payload_bytes() const;
 
     JsonObject to_json_object() const;
+    JsonObject to_rpc_json_object() const;
     std::string canonical_json() const;
     std::string tx_id() const;
 

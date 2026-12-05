@@ -220,9 +220,13 @@ JsonValue RpcServer::handle_request(const JsonValue& req) {
         }
         JsonArray txs;
         for (const auto& tx : b->p2p_txs) {
-            JsonObject tx_obj = tx.to_json_object();
-            tx_obj["tx_id"] = JsonValue(tx.tx_id());
-            txs.emplace_back(std::move(tx_obj));
+            if (tx.is_qr_mutual()) {
+                txs.emplace_back(tx.to_rpc_json_object());
+            } else {
+                JsonObject tx_obj = tx.to_json_object();
+                tx_obj["tx_id"] = JsonValue(tx.tx_id());
+                txs.emplace_back(std::move(tx_obj));
+            }
         }
         JsonObject res;
         res["block_hash"] = JsonValue(b->header.block_hash);
@@ -283,7 +287,7 @@ JsonValue RpcServer::handle_request(const JsonValue& req) {
         BlockTemplate tmpl = node_.get_block_template();
         JsonArray txs_arr;
         for (const auto& tx : tmpl.p2p_txs) {
-            txs_arr.emplace_back(tx.to_json_object());
+            txs_arr.emplace_back(tx.to_rpc_json_object());
         }
         JsonObject res;
         res["coinbase_amount"] = JsonValue(tmpl.coinbase_amount.to_string());
@@ -373,7 +377,7 @@ JsonValue RpcServer::handle_request(const JsonValue& req) {
         res["script"] = JsonValue(info->tx.script);
         res["timestamp"] = JsonValue(info->timestamp);
         res["to"] = JsonValue(info->tx.to);
-        res["tx"] = JsonValue(info->tx.to_json_object());
+        res["tx"] = JsonValue(info->tx.to_rpc_json_object());
         res["tx_id"] = JsonValue(info->tx_id);
         res["weight"] = JsonValue(static_cast<uint64_t>(info->tx.weight()));
         return make_rpc_ok(id, JsonValue(std::move(res)));
