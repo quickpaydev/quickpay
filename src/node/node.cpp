@@ -166,24 +166,47 @@ void QuickPayNode::accept_loop() {
             ping_peers();
             last_ping = now;
         }
-        if (!config_.seed_peers.empty() &&
-            std::chrono::duration_cast<std::chrono::seconds>(now - last_seed_check).count() >= 10) {
+        if (std::chrono::duration_cast<std::chrono::seconds>(now - last_seed_check).count() >= 10) {
             last_seed_check = now;
-            for (const auto& sp : config_.seed_peers) {
-                std::string ep = sp.first + ":" + std::to_string(sp.second);
-                bool connected = false;
-                {
-                    std::lock_guard<std::mutex> lk(peers_mu_);
-                    for (const auto& kv : peers_) {
-                        if (kv.second->info.endpoint == ep && kv.second->alive.load()) {
-                            connected = true;
-                            break;
+            if (!config_.seed_peers.empty()) {
+                for (const auto& sp : config_.seed_peers) {
+                    std::string ep = sp.first + ":" + std::to_string(sp.second);
+                    bool connected = false;
+                    {
+                        std::lock_guard<std::mutex> lk(peers_mu_);
+                        for (const auto& kv : peers_) {
+                            if (kv.second->info.endpoint == ep && kv.second->alive.load()) {
+                                connected = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!connected) {
+                        connect_peer(sp.first, sp.second);
+                    }
+                }
+            }
+            uint64_t local_h = 0;
+            {
+                std::lock_guard<std::mutex> lk(state_mu_);
+                local_h = chain_.height();
+            }
+            std::vector<std::shared_ptr<PeerConn>> behind_peers;
+            {
+                std::lock_guard<std::mutex> lk(peers_mu_);
+                for (const auto& kv : peers_) {
+                    auto p = kv.second;
+                    if (!p->alive.load() || !p->info.handshake_ok) continue;
+                    if (local_h < p->info.height) {
+                        std::lock_guard<std::mutex> slk(p->sync_mu);
+                        if (p->sync_queue.empty() && p->inflight_blocks.empty()) {
+                            behind_peers.push_back(p);
                         }
                     }
                 }
-                if (!connected) {
-                    connect_peer(sp.first, sp.second);
-                }
+            }
+            for (const auto& p : behind_peers) {
+                request_blocks_from_peer(p, local_h);
             }
         }
         TcpStream client = p2p_listener_.accept_one(150);
@@ -513,6 +536,16 @@ bool QuickPayNode::handle_peer_message(const std::shared_ptr<PeerConn>& peer, co
                     {
                         std::lock_guard<std::mutex> lk(peer->sync_mu);
                         syncing_from_peer = !peer->sync_queue.empty() || !peer->inflight_blocks.empty();
+                    }
+                    if (!syncing_from_peer) {
+                        uint64_t lh = 0;
+                        {
+                            std::lock_guard<std::mutex> lk(state_mu_);
+                            lh = chain_.height();
+                        }
+                        if (lh + 4 < peer->info.height) {
+                            syncing_from_peer = true;
+                        }
                     }
                     if (syncing_from_peer) {
                         peer->info.height += 1;
