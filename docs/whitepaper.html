@@ -179,8 +179,8 @@
   For face-to-face retail payments, QuickPay implements the <strong>Quick Pay Barcode</strong> (<code>QPQR1:</code>) mutual counter-signature protocol (<code>script = "515201"</code>):
 </p>
 <ol>
-  <li><strong>Payer Authorization:</strong> The Payer signs the canonical payload with their private key (128-hex <code>a_sig</code>) and encodes <code>QPQR1:&lt;canonical_json&gt;</code> as a QR code.</li>
-  <li><strong>Recipient Counter-Signature:</strong> The Recipient scans the barcode, verifies <code>a_sig</code>, and counter-signs the Payer's <code>a_tx_id</code> with the Recipient's private key (<code>b_pub</code> bound to <code>tx.to</code>, plus 128-hex <code>b_sig</code>), forming a 322-hex-char mutual signature (<code>a_sig || b_pub || b_sig</code>) before broadcasting to the network.</li>
+  <li><strong>Payer Authorization:</strong> The Payer signs the canonical payload with their private key (128-hex <code>a_sig</code>) and encodes it in QRIS-style TLV framing (<code>QPQR1:&lt;TAG:2&gt;&lt;LEN:3&gt;&lt;VALUE&gt;...</code>) across tags <code>00</code> (version <code>"01"</code>), <code>01</code> (amount), <code>02</code> (fee), <code>03</code> (payer), <code>04</code> (nonce), <code>05</code> (pubkey), <code>06</code> (script), <code>07</code> (<code>a_sig</code>), <code>08</code> (recipient), and <code>63</code> (4-hex <code>QP-Hash256</code> checksum).</li>
+  <li><strong>Recipient Counter-Signature:</strong> The Recipient scans the barcode, validates the Tag <code>63</code> checksum and <code>a_sig</code>, and counter-signs the Payer's <code>a_tx_id</code> with the Recipient's private key (<code>b_pub</code> bound to <code>tx.to</code>, plus 128-hex <code>b_sig</code>), forming a 322-hex-char mutual signature (<code>a_sig || b_pub || b_sig</code>) before broadcasting to the network.</li>
 </ol>
 
 <h2>3. QKH-TLV-3S Wire Format and TLV Schema</h2>
