@@ -22,6 +22,7 @@ QuickPayChain::QuickPayChain(std::string network_version,
         checkpoints_[0] = TESTNET_GENESIS_HASH;
         checkpoints_[1000] = "00000010340041f6c34f90c545e20325d1c2309276ba8e01db8ca5916d950f1f";
         checkpoints_[1800] = "0000000218bc74c50ad3e6076fb8d6e5fac57c77af1887744316f64e8e707555";
+        checkpoints_[7500] = "000000002130102ba88894a5ce6ebce4ef7b5d589653560df6e0a8eefdc89051";
     }
 }
 

@@ -824,10 +824,15 @@ private:
             NetworkParams np = parse_network_name(net_name);
             NodeConfig cfg;
             cfg.network = np.type;
-            cfg.listen_addr = "127.0.0.1";
+            cfg.listen_addr = "0.0.0.0";
             cfg.p2p_port = np.default_p2p_port;
             cfg.rpc_port = np.default_rpc_port;
-            cfg.data_dir = "quickpay_qt_data_" + np.name;
+            std::string local_data_dir = "quickpay_qt_data_" + np.name;
+            if (fs::exists(local_data_dir)) {
+                cfg.data_dir = local_data_dir;
+            } else {
+                cfg.data_dir = (QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/data_" + QString::fromStdString(np.name)).toStdString();
+            }
             cfg.enable_relay = opt_enable_relay_;
             cfg.max_peers = static_cast<size_t>(std::max(1, opt_max_peers_));
             cfg.db_cache_mb = static_cast<size_t>(std::max(16, opt_db_cache_mb_));

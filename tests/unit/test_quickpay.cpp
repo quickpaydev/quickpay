@@ -441,6 +441,8 @@ static void test_security_penetration_remediations() {
     assert(active_protocol_at("01", 1800).version == 2);
     assert(std::string(active_protocol_at("01", 1800).name) == "QPQR1-TLV & Ed25519-QP");
     assert(is_protocol_active("01", 1800, 2));
+    assert(active_protocol_at("01", 7500).version == 3);
+    assert(is_protocol_active("01", 7500, 3));
 }
 
 int main() {
