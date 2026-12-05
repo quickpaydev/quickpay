@@ -1,0 +1,194 @@
+#include "quickpay/chain/transaction.hpp"
+#include "quickpay/core/address.hpp"
+
+#include <stdexcept>
+
+namespace quickpay {
+
+JsonObject P2PTxQKH::to_signing_json_object() const {
+    JsonObject obj;
+    obj["amount"] = JsonValue(amount.to_string());
+    obj["fee"] = JsonValue(fee.to_string());
+    obj["from"] = JsonValue(from);
+    obj["nonce"] = JsonValue(nonce);
+    obj["pubkey"] = JsonValue(pubkey);
+    obj["script"] = JsonValue(script);
+    obj["to"] = JsonValue(to);
+    return obj;
+}
+
+std::string P2PTxQKH::signing_payload_json() const {
+    return JsonValue(to_signing_json_object()).dump_canonical();
+}
+
+std::vector<uint8_t> P2PTxQKH::signing_payload_bytes() const {
+    std::string s = signing_payload_json();
+    return std::vector<uint8_t>(s.begin(), s.end());
+}
+
+JsonObject P2PTxQKH::to_json_object() const {
+    JsonObject obj = to_signing_json_object();
+    obj["sig"] = JsonValue(sig);
+    return obj;
+}
+
+std::string P2PTxQKH::canonical_json() const {
+    return JsonValue(to_json_object()).dump_canonical();
+}
+
+std::string P2PTxQKH::tx_id() const {
+    return hash256_hex(canonical_json());
+}
+
+std::string P2PTxQKH::to_qr_payload() const {
+    return std::string("QPQR1:") + canonical_json();
+}
+
+P2PTxQKH P2PTxQKH::from_qr_payload(const std::string& qr_payload) {
+    const std::string prefix = "QPQR1:";
+    if (qr_payload.size() <= prefix.size() || qr_payload.compare(0, prefix.size(), prefix) != 0) {
+        throw std::invalid_argument("Invalid QuickPay QR payload prefix (expected QPQR1:)");
+    }
+    return from_json(JsonValue::parse(qr_payload.substr(prefix.size())));
+}
+
+void P2PTxQKH::sign(const std::vector<uint8_t>& private_key, const ISignatureScheme& scheme) {
+    sig = scheme.sign(private_key, signing_payload_bytes());
+}
+
+void P2PTxQKH::counter_sign_recipient(const std::vector<uint8_t>& recipient_privkey,
+                                      const std::string& recipient_pubkey_hex,
+                                      const ISignatureScheme& scheme) {
+    if (!is_qr_mutual()) {
+        throw std::invalid_argument("Transaction is not a 2-party QR mutual payment");
+    }
+    if (!scheme.verify(pubkey, signing_payload_bytes(), sig)) {
+        throw std::invalid_argument("Payer signature in QR is invalid");
+    }
+    try {
+        if (derive_qkh_address(hex_to_bytes(recipient_pubkey_hex)) != to) {
+            throw std::invalid_argument("Recipient pubkey does not match transaction 'to' address");
+        }
+    } catch (const std::invalid_argument&) {
+        throw;
+    } catch (...) {
+        throw std::invalid_argument("Invalid recipient pubkey hex");
+    }
+    std::string a_tx_id = tx_id();
+    std::vector<uint8_t> msg(a_tx_id.begin(), a_tx_id.end());
+    std::string b_sig = scheme.sign(recipient_privkey, msg);
+    sig = sig + recipient_pubkey_hex + b_sig;
+}
+
+bool P2PTxQKH::verify_signature(const ISignatureScheme& scheme) const {
+    if (!is_qr_mutual()) {
+        return scheme.verify(pubkey, signing_payload_bytes(), sig);
+    }
+    size_t sig_hex_len = (scheme.name() == "QP-Ed25519-SHA3") ? 128 : 64;
+    size_t two_sigs = sig_hex_len * 2;
+    if (sig.size() != two_sigs + 64 && sig.size() != two_sigs + 66 && sig.size() != two_sigs + 130) {
+        return false;
+    }
+    std::string a_sig = sig.substr(0, sig_hex_len);
+    size_t b_pub_len = sig.size() - two_sigs;
+    std::string b_pub = sig.substr(sig_hex_len, b_pub_len);
+    std::string b_sig = sig.substr(sig_hex_len + b_pub_len, sig_hex_len);
+
+    if (!scheme.verify(pubkey, signing_payload_bytes(), a_sig)) {
+        return false;
+    }
+    try {
+        if (derive_qkh_address(hex_to_bytes(b_pub)) != to) {
+            return false;
+        }
+    } catch (...) {
+        return false;
+    }
+
+    P2PTxQKH tx_a = *this;
+    tx_a.sig = a_sig;
+    std::string a_tx_id = tx_a.tx_id();
+    std::vector<uint8_t> msg(a_tx_id.begin(), a_tx_id.end());
+    return scheme.verify(b_pub, msg, b_sig);
+}
+
+size_t P2PTxQKH::weight() const {
+    return canonical_json().size() + (sig.empty() ? 0 : 16);
+}
+
+P2PTxQKH P2PTxQKH::from_json(const JsonValue& val) {
+    if (!val.is_object()) {
+        throw std::invalid_argument("P2PTxQKH must be a JSON object");
+    }
+    const auto& obj = val.as_object();
+    if (obj.size() != 8) {
+        throw std::invalid_argument("P2PTxQKH must have exactly 8 fields");
+    }
+
+    auto require_str = [&](const char* key) -> const std::string& {
+        auto it = obj.find(key);
+        if (it == obj.end() || !it->second.is_string()) {
+            throw std::invalid_argument(std::string("Missing or non-string field: ") + key);
+        }
+        return it->second.as_string();
+    };
+
+    auto it_nonce = obj.find("nonce");
+    if (it_nonce == obj.end() || !it_nonce->second.is_int() || it_nonce->second.as_int() < 0) {
+        throw std::invalid_argument("Missing or invalid non-negative integer field: nonce");
+    }
+
+    const std::string& amount_str = require_str("amount");
+    const std::string& fee_str = require_str("fee");
+    if (!Decimal::is_strict_fixed8(amount_str) || !Decimal::is_strict_fixed8(fee_str)) {
+        throw std::invalid_argument("Transaction amount and fee must be strict 8-decimal strings");
+    }
+
+    P2PTxQKH tx;
+    tx.from = require_str("from");
+    tx.to = require_str("to");
+    tx.amount = Decimal::parse(amount_str);
+    tx.fee = Decimal::parse(fee_str);
+    tx.nonce = static_cast<uint64_t>(it_nonce->second.as_int());
+    tx.script = require_str("script");
+    tx.pubkey = require_str("pubkey");
+    tx.sig = require_str("sig");
+    return tx;
+}
+
+std::string serialize_p2p_txs_canonical(const std::vector<P2PTxQKH>& txs) {
+    JsonArray arr;
+    arr.reserve(txs.size());
+    for (const auto& tx : txs) {
+        arr.emplace_back(tx.to_json_object());
+    }
+    return JsonValue(std::move(arr)).dump_canonical();
+}
+
+std::vector<P2PTxQKH> parse_p2p_txs_json(const std::string& segment2_json) {
+    JsonValue root = JsonValue::parse(segment2_json);
+    if (!root.is_array()) {
+        throw std::invalid_argument("Segment 2 must be a JSON array");
+    }
+    std::vector<P2PTxQKH> txs;
+    const auto& arr = root.as_array();
+    txs.reserve(arr.size());
+    for (const auto& elem : arr) {
+        txs.push_back(P2PTxQKH::from_json(elem));
+    }
+    return txs;
+}
+
+std::string coinbase_canonical_json(uint64_t height,
+                                    const std::string& miner,
+                                    const Decimal& coinbase_amount,
+                                    const Decimal& total_fees) {
+    JsonObject obj;
+    obj["coinbase_amount"] = JsonValue(coinbase_amount.to_string());
+    obj["height"] = JsonValue(height);
+    obj["miner"] = JsonValue(miner);
+    obj["total_fees"] = JsonValue(total_fees.to_string());
+    return JsonValue(std::move(obj)).dump_canonical();
+}
+
+}

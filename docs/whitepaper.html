@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>QuickPay Chain: A Peer-to-Peer Cryptographic Adaptation of QRIS via Hybrid TLV–JSON Framing and Double-SHA3 Proof-of-Work</title>
+<style>
+  @page {
+    size: A4;
+    margin: 20mm 20mm 22mm 20mm;
+  }
+  body {
+    font-family: "Georgia", "Times New Roman", serif;
+    font-size: 10.2pt;
+    line-height: 1.46;
+    color: #111;
+    max-width: 740px;
+    margin: 0 auto;
+    text-align: justify;
+  }
+  header {
+    text-align: center;
+    margin-bottom: 16pt;
+  }
+  h1.title {
+    font-size: 16.5pt;
+    font-weight: bold;
+    line-height: 1.25;
+    margin: 0 0 8pt 0;
+  }
+  .authors {
+    font-size: 11pt;
+    margin: 4pt 0;
+  }
+  .meta {
+    font-size: 9.5pt;
+    color: #444;
+    font-style: italic;
+  }
+  .abstract {
+    margin: 12pt 16pt 16pt 16pt;
+    font-size: 9.6pt;
+  }
+  .abstract-title {
+    text-align: center;
+    font-weight: bold;
+    font-size: 10.5pt;
+    margin-bottom: 6pt;
+  }
+  h2 {
+    font-size: 11.8pt;
+    font-weight: bold;
+    margin-top: 15pt;
+    margin-bottom: 6pt;
+    text-align: left;
+    page-break-after: avoid;
+  }
+  h3 {
+    font-size: 10.6pt;
+    font-weight: bold;
+    margin-top: 10pt;
+    margin-bottom: 4pt;
+    text-align: left;
+    page-break-after: avoid;
+  }
+  p {
+    margin: 0 0 8pt 0;
+  }
+  code, pre {
+    font-family: "Consolas", "Courier New", monospace;
+    font-size: 8.6pt;
+    background: #f6f6f6;
+  }
+  code {
+    padding: 1px 3px;
+    border-radius: 2px;
+  }
+  pre {
+    padding: 8pt 10pt;
+    border: 1px solid #ddd;
+    border-radius: 3px;
+    overflow-x: auto;
+    text-align: left;
+    line-height: 1.35;
+    margin: 8pt 0 10pt 0;
+    page-break-inside: avoid;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 8pt 0 12pt 0;
+    font-size: 8.8pt;
+    text-align: left;
+    page-break-inside: avoid;
+  }
+  th, td {
+    border: 1px solid #bbb;
+    padding: 4pt 6pt;
+    vertical-align: top;
+  }
+  th {
+    background: #eef4fb;
+    font-weight: bold;
+  }
+  .eq {
+    text-align: center;
+    font-family: "Cambria Math", "Georgia", serif;
+    margin: 8pt 0;
+    font-size: 10.2pt;
+  }
+  .figure {
+    border: 1px solid #c5d6ea;
+    padding: 10pt;
+    margin: 10pt 0 12pt 0;
+    background: #fbfdff;
+    text-align: center;
+    page-break-inside: avoid;
+    border-radius: 4px;
+  }
+  .figure-caption {
+    font-size: 8.8pt;
+    color: #333;
+    margin-top: 6pt;
+    font-style: italic;
+  }
+  ol, ul {
+    margin: 4pt 0 10pt 18pt;
+    padding: 0;
+  }
+  li {
+    margin-bottom: 3pt;
+  }
+  .ref {
+    font-size: 9pt;
+    text-align: left;
+    margin-bottom: 4pt;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1 class="title">QuickPay Chain: A Peer-to-Peer Cryptographic Adaptation of QRIS via Hybrid TLV–JSON Framing and Double-SHA3 Proof-of-Work</h1>
+  <div class="authors">QuickPay Chain Research Group</div>
+  <div class="meta">Protocol Specification QKH-TLV-3S v1.2.0 &bull; December 5, 2026</div>
+</header>
+
+<div class="abstract">
+  <div class="abstract-title">Abstract</div>
+  <p>
+    The Quick Response Code Indonesian Standard (QRIS)—developed by banking authorities and payment-system operators—demonstrated that compact Tag–Length–Value (TLV) structured payloads can unify merchant and peer-to-peer retail payments across heterogeneous financial institutions. However, traditional QRIS rails remain fundamentally reliant on centralized clearing houses, custodial bank ledgers, and institutional trust to prevent double-spending and reconcile balances. What is needed is an electronic payment architecture that preserves the deterministic clarity and compact TLV framing of banking QRIS payloads while replacing trusted financial intermediaries with cryptographic proof.
+  </p>
+  <p>
+    We propose <strong>QuickPay Chain</strong>, a from-scratch C++20 peer-to-peer payment protocol built upon the <strong>QKH-TLV-3S</strong> block format. QuickPay adapts bank-style TLV metadata into a two-segment length-prefixed wire envelope paired with a canonical JSON transaction payload. All cryptographic commitments—transaction identifiers, distinct coinbase transaction identifiers, transaction-list hashes, Merkle commitment trees, and Proof-of-Work (PoW) block seals—are computed uniformly via iterated Double-SHA3-256 (<code>QP-Hash256</code>), while transaction authorization is enforced with pure <strong>Ed25519-QP</strong> (<code>QP-Ed25519-SHA3</code>) asymmetric signatures and a two-party <strong>Quick Pay Barcode</strong> (<code>QPQR1:</code>) mutual counter-signature protocol. Account balances and fees are governed by exact 8-decimal fixed-point arithmetic (<code>Decimal8</code>, <code>ROUND_HALF_UP</code>), while consensus security is enforced through sequential account nonces, coinbase maturity delays, exponential ASERT difficulty adjustment, Median-Time-Past (<code>MTP-11</code>) timestamp bounds, bounded reorg depth, and checkpoints.
+  </p>
+</div>
+
+<h2>1. Introduction</h2>
+<p>
+  Bank-operated QR payment standards such as QRIS rely on EMVCo-inspired Tag–Length–Value (TLV) encodings to represent merchant identifiers, currency codes, amounts, and checksums in a self-delimiting byte stream. While TLV framing excels at interoperability and deterministic parsing, settlement in bank-backed QRIS still depends on centralized switching networks, reversible clearing windows, and permissioned access control.
+</p>
+<p>
+  QuickPay Chain re-imagines this payment-rail philosophy as an open, permissionless ledger. Rather than inheriting legacy UTXO binary layouts or floating-point accounting, QuickPay separates block metadata (a strict 13-tag TLV header envelope) from peer-to-peer value transfers (a canonical JSON array of signed <code>P2PTxQKH</code> objects), anchored by a decentralized Proof-of-Work consensus engine and a native Qt Core Wallet.
+</p>
+
+<h2>2. Transactions, Ed25519-QP, and Quick Pay Barcode (QPQR1)</h2>
+<p>
+  QuickPay Chain models participant ownership through Base58-encoded <strong>QKH addresses</strong> prefixed with <code>Qh</code>, derived deterministically from 33-byte <code>0x02</code>-prefixed compressed Ed25519 public keys via <code>QP-Hash256</code>. State transitions operate on an explicit account-nonce model: each sender maintains a spendable balance, an immature mining-reward balance, and a monotonically increasing sequence counter (<code>nonce</code>).
+</p>
+<p>
+  To guarantee byte-identical serialization across independent nodes, every <code>P2PTxQKH</code> transaction contains eight fields (<code>amount</code>, <code>fee</code>, <code>from</code>, <code>nonce</code>, <code>pubkey</code>, <code>script</code>, <code>sig</code>, <code>to</code>) serialized as canonical JSON with lexicographically sorted keys and compact separators (<code>","</code> and <code>":"</code>, zero whitespace). Monetary values are quantized to 8 decimal places (10<sup>&minus;8</sup>, where <code>1 uQP = 0.00000001 QP</code>) using <code>ROUND_HALF_UP</code> and emitted as fixed-point strings (e.g., <code>"12.50000000"</code>).
+</p>
+<div class="eq">
+  signing_payload = CanonicalJSON(tx \ {sig}) &nbsp;&nbsp;|&nbsp;&nbsp; tx_id = QP-Hash256(CanonicalJSON(tx))
+</div>
+<p>
+  Transaction authorization uses <strong>Ed25519-QP</strong> (<code>QP-Ed25519-SHA3</code>), an Edwards25519 signature scheme instantiated with QuickPay's <code>keccak_f1600</code> SHA3-512 digest, producing 128-character lowercase hexadecimal signatures verified via <code>[s]B == R + [k]A</code>. Both mempool admission and block validation enforce cryptographic binding between <code>tx.pubkey</code> and <code>tx.from</code>.
+</p>
+<p>
+  For face-to-face retail payments, QuickPay implements the <strong>Quick Pay Barcode</strong> (<code>QPQR1:</code>) mutual counter-signature protocol (<code>script = "515201"</code>):
+</p>
+<ol>
+  <li><strong>Payer Authorization:</strong> The Payer signs the canonical payload with their private key (128-hex <code>a_sig</code>) and encodes <code>QPQR1:&lt;canonical_json&gt;</code> as a QR code.</li>
+  <li><strong>Recipient Counter-Signature:</strong> The Recipient scans the barcode, verifies <code>a_sig</code>, and counter-signs the Payer's <code>a_tx_id</code> with the Recipient's private key (<code>b_pub</code> bound to <code>tx.to</code>, plus 128-hex <code>b_sig</code>), forming a 322-hex-char mutual signature (<code>a_sig || b_pub || b_sig</code>) before broadcasting to the network.</li>
+</ol>
+
+<h2>3. QKH-TLV-3S Wire Format and TLV Schema</h2>
+<p>
+  On the wire, every QuickPay block is framed into exactly two UTF-8 byte-length-prefixed segments with zero trailing bytes permitted. Strict parsing mandates all 13 tags in Segment 1, forbids duplicate or unknown tags, and bounds individual values to 99 bytes.
+</p>
+
+<div class="figure">
+  <svg viewBox="0 0 700 225" width="100%" xmlns="http://www.w3.org/2000/svg" font-family="Consolas, monospace">
+    <rect x="8" y="8" width="684" height="208" rx="6" fill="#ffffff" stroke="#b0c8e4" stroke-width="1.5"/>
+    <text x="350" y="27" text-anchor="middle" font-family="Georgia, serif" font-size="11.5" font-weight="bold" fill="#173a5e">QKH-TLV-3S Wire Frame &amp; 13-Tag Block Layout</text>
+
+    <rect x="20" y="42" width="105" height="44" rx="4" fill="#dcebfb" stroke="#2f6ea6" stroke-width="1.4"/>
+    <text x="72" y="61" text-anchor="middle" font-size="10" font-weight="bold" fill="#133454">LEN1 (8B)</text>
+    <text x="72" y="76" text-anchor="middle" font-size="8.5" fill="#2f4f6f">"00000512"</text>
+
+    <rect x="130" y="42" width="245" height="44" rx="4" fill="#eef6ff" stroke="#2f6ea6" stroke-width="1.4"/>
+    <text x="252" y="61" text-anchor="middle" font-size="10" font-weight="bold" fill="#133454">Segment 1: TLV Header (13 Tags)</text>
+    <text x="252" y="76" text-anchor="middle" font-size="8.5" fill="#2f4f6f">&lt;TAG:2&gt;&lt;LEN:2&gt;&lt;VALUE:LEN&gt; ...</text>
+
+    <rect x="380" y="42" width="105" height="44" rx="4" fill="#dcebfb" stroke="#2f6ea6" stroke-width="1.4"/>
+    <text x="432" y="61" text-anchor="middle" font-size="10" font-weight="bold" fill="#133454">LEN2 (8B)</text>
+    <text x="432" y="76" text-anchor="middle" font-size="8.5" fill="#2f4f6f">"00000642"</text>
+
+    <rect x="490" y="42" width="190" height="44" rx="4" fill="#e9f7ef" stroke="#2e7d53" stroke-width="1.4"/>
+    <text x="585" y="61" text-anchor="middle" font-size="10" font-weight="bold" fill="#14452b">Segment 2: P2P TX Array</text>
+    <text x="585" y="76" text-anchor="middle" font-size="8.5" fill="#25593c">[{P2PTxQKH}, ...]</text>
+
+    <line x1="252" y1="86" x2="252" y2="103" stroke="#2f6ea6" stroke-width="1.2" stroke-dasharray="3,2"/>
+
+    <rect x="20" y="103" width="660" height="98" rx="4" fill="#f7fafe" stroke="#8fb3d9" stroke-width="1.2"/>
+    <text x="350" y="119" text-anchor="middle" font-family="Georgia, serif" font-size="9.5" font-weight="bold" fill="#1f4970">Segment 1 Tag Breakdown (Canonical 10-Field Header JSON Excludes Tag 63)</text>
+
+    <rect x="30" y="128" width="90" height="30" rx="3" fill="#fff" stroke="#6c97c2"/><text x="75" y="141" text-anchor="middle" font-size="8.5" font-weight="bold">00: Version</text><text x="75" y="152" text-anchor="middle" font-size="7.5" fill="#555">"00"/"01"/"02"</text>
+    <rect x="126" y="128" width="90" height="30" rx="3" fill="#fff" stroke="#6c97c2"/><text x="171" y="141" text-anchor="middle" font-size="8.5" font-weight="bold">01: Method</text><text x="171" y="152" text-anchor="middle" font-size="7.5" fill="#555">"0" / "1"</text>
+    <rect x="222" y="128" width="84" height="30" rx="3" fill="#fff" stroke="#6c97c2"/><text x="264" y="141" text-anchor="middle" font-size="8.5" font-weight="bold">02: Index</text><text x="264" y="152" text-anchor="middle" font-size="7.5" fill="#555">height</text>
+    <rect x="312" y="128" width="118" height="30" rx="3" fill="#fff" stroke="#6c97c2"/><text x="371" y="141" text-anchor="middle" font-size="8.5" font-weight="bold">03: PrevHash</text><text x="371" y="152" text-anchor="middle" font-size="7.5" fill="#555">64-hex parent</text>
+    <rect x="436" y="128" width="118" height="30" rx="3" fill="#fff" stroke="#6c97c2"/><text x="495" y="141" text-anchor="middle" font-size="8.5" font-weight="bold">04: MerkleRoot</text><text x="495" y="152" text-anchor="middle" font-size="7.5" fill="#555">CB + TX tree</text>
+    <rect x="560" y="128" width="110" height="30" rx="3" fill="#fff" stroke="#6c97c2"/><text x="615" y="141" text-anchor="middle" font-size="8.5" font-weight="bold">10: Timestamp</text><text x="615" y="152" text-anchor="middle" font-size="7.5" fill="#555">&gt;MTP11, &le;+300s</text>
+
+    <rect x="30" y="164" width="90" height="30" rx="3" fill="#fff" stroke="#6c97c2"/><text x="75" y="177" text-anchor="middle" font-size="8.5" font-weight="bold">11: Miner</text><text x="75" y="188" text-anchor="middle" font-size="7.5" fill="#555">Qh... address</text>
+    <rect x="126" y="164" width="90" height="30" rx="3" fill="#fff" stroke="#6c97c2"/><text x="171" y="177" text-anchor="middle" font-size="8.5" font-weight="bold">12: Subsidy</text><text x="171" y="188" text-anchor="middle" font-size="7.5" fill="#555">8-dec QP</text>
+    <rect x="222" y="164" width="84" height="30" rx="3" fill="#fff" stroke="#6c97c2"/><text x="264" y="177" text-anchor="middle" font-size="8.5" font-weight="bold">20: Diff</text><text x="264" y="188" text-anchor="middle" font-size="7.5" fill="#555">hex prefix</text>
+    <rect x="312" y="164" width="82" height="30" rx="3" fill="#fff3cd" stroke="#b78103"/><text x="353" y="177" text-anchor="middle" font-size="8.5" font-weight="bold">21: Nonce</text><text x="353" y="188" text-anchor="middle" font-size="7.5" fill="#735102">PoW search</text>
+    <rect x="400" y="164" width="84" height="30" rx="3" fill="#fff" stroke="#6c97c2"/><text x="442" y="177" text-anchor="middle" font-size="8.5" font-weight="bold">30: TxCnt</text><text x="442" y="188" text-anchor="middle" font-size="7.5" fill="#555">0 or &ge;1</text>
+    <rect x="490" y="164" width="92" height="30" rx="3" fill="#fff" stroke="#6c97c2"/><text x="536" y="177" text-anchor="middle" font-size="8.5" font-weight="bold">31: TxHash</text><text x="536" y="188" text-anchor="middle" font-size="7.5" fill="#555">Seg2 hash</text>
+    <rect x="588" y="164" width="82" height="30" rx="3" fill="#fde8e8" stroke="#b93838"/><text x="629" y="177" text-anchor="middle" font-size="8.5" font-weight="bold">63: Hash</text><text x="629" y="188" text-anchor="middle" font-size="7.5" fill="#7f1d1d">Block seal</text>
+  </svg>
+  <div class="figure-caption">Figure 1: QKH-TLV-3S two-segment wire envelope and strict 13-tag TLV header structure.</div>
+</div>
+
+<table>
+  <thead>
+    <tr><th>Tag</th><th>Field Name</th><th>Format</th><th>Role &amp; Consensus Constraints</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>00</code></td><td>Version / Network</td><td>2-digit string</td><td><code>"00"</code> = Mainnet, <code>"01"</code> = Testnet, <code>"02"</code> = Regtest</td></tr>
+    <tr><td><code>01</code></td><td>Block Method</td><td>1-digit string</td><td><code>"0"</code> = Coinbase-Only (<code>CB-Only</code>), <code>"1"</code> = Coinbase + P2P (<code>CB-P2P</code>)</td></tr>
+    <tr><td><code>02</code></td><td>Block Index</td><td>Integer string</td><td>Block height starting from <code>"0"</code> (genesis)</td></tr>
+    <tr><td><code>03</code></td><td>Prev Block Hash</td><td>64-char hex</td><td><code>QP-Hash256</code> digest of parent block (64 zeros for genesis)</td></tr>
+    <tr><td><code>04</code></td><td>Merkle Root</td><td>64-char hex</td><td>Commitment Tree root over <code>coinbase_tx_id</code> and P2P <code>tx_id</code>s</td></tr>
+    <tr><td><code>10</code></td><td>Timestamp</td><td>Integer string</td><td>Unix epoch seconds (<code>&gt; MTP-11</code> when height &ge; 11, <code>&le; now + 300s</code>)</td></tr>
+    <tr><td><code>11</code></td><td>Miner QKH</td><td>Base58 string</td><td>Miner payout address (<code>Qh...</code>)</td></tr>
+    <tr><td><code>12</code></td><td>Coinbase Amount</td><td>8-decimal string</td><td>Block subsidy &le; scheduled reward (100 QP, halved every 1,111,111 blocks)</td></tr>
+    <tr><td><code>20</code></td><td>Difficulty Prefix</td><td>Hex string</td><td>ASERT-derived leading hex prefix for valid PoW</td></tr>
+    <tr><td><code>21</code></td><td>Nonce</td><td>Integer string</td><td>Proof-of-Work search nonce</td></tr>
+    <tr><td><code>30</code></td><td>P2P TX Count</td><td>Integer string</td><td><code>"0"</code> for Method <code>"0"</code>; exact count (&ge;1) for Method <code>"1"</code></td></tr>
+    <tr><td><code>31</code></td><td>P2P TX List Hash</td><td>64-char hex</td><td><code>QP-Hash256</code> digest of canonical Segment 2 JSON array</td></tr>
+    <tr><td><code>63</code></td><td>Block Hash</td><td>64-char hex</td><td>Final PoW <code>QP-Hash256</code> digest of the canonical 10-field header</td></tr>
+  </tbody>
+</table>
+
+<h2>4. Proof-of-Work (QP-Hash256), Coinbase TXID, and Mining Pipeline</h2>
+<p>
+  QuickPay standardizes on FIPS 202 iterated Double-SHA3-256 across all protocol digests, eliminating SHA-2 length-extension properties:
+</p>
+<div class="eq">
+  QP-Hash256(x) = SHA3-256( SHA3-256(x) )
+</div>
+<p>
+  Every block's coinbase reward carries its own independent transaction identifier (<code>coinbase_tx_id = QP-Hash256(coinbase_canonical_json)</code>), completely distinct from the block hash (Tag <code>63</code>). The Commitment Tree constructs Leaf 0 from <code>coinbase_tx_id</code> and Leaves 1..<em>n</em> directly from the raw 32-byte digests of each <code>tx.tx_id</code>, duplicating odd trailing nodes per level and hashing concatenated pairs with <code>QP-Hash256(left || right)</code>.
+</p>
+
+<div class="figure">
+  <svg viewBox="0 0 700 245" width="100%" xmlns="http://www.w3.org/2000/svg" font-family="Consolas, monospace">
+    <defs>
+      <marker id="arr" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+        <polygon points="0 0, 8 3, 0 6" fill="#2f6ea6"/>
+      </marker>
+    </defs>
+    <rect x="8" y="8" width="684" height="229" rx="6" fill="#ffffff" stroke="#b0c8e4" stroke-width="1.5"/>
+    <text x="350" y="27" text-anchor="middle" font-family="Georgia, serif" font-size="11.5" font-weight="bold" fill="#173a5e">QuickPay Mining, Commitment Tree &amp; Block Seal Pipeline</text>
+
+    <rect x="20" y="44" width="195" height="58" rx="4" fill="#eef6ff" stroke="#2f6ea6" stroke-width="1.3"/>
+    <text x="117" y="61" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#133454">1. Block Template</text>
+    <text x="117" y="75" text-anchor="middle" font-size="8" fill="#2f4f6f">ASERT Diff (Tag 20)</text>
+    <text x="117" y="88" text-anchor="middle" font-size="8" fill="#2f4f6f">Timestamp &gt; MTP-11</text>
+
+    <rect x="245" y="44" width="210" height="58" rx="4" fill="#e9f7ef" stroke="#2e7d53" stroke-width="1.3"/>
+    <text x="350" y="61" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#14452b">2. Commitment Tree</text>
+    <text x="350" y="75" text-anchor="middle" font-size="8" fill="#25593c">Leaf[0] = coinbase_tx_id</text>
+    <text x="350" y="88" text-anchor="middle" font-size="8" fill="#25593c">Leaf[1..n] = P2P tx_id -&gt; Tag 04</text>
+
+    <rect x="485" y="44" width="195" height="58" rx="4" fill="#fff8e6" stroke="#b78103" stroke-width="1.3"/>
+    <text x="582" y="61" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#6b4b00">3. Canonical Header JSON</text>
+    <text x="582" y="75" text-anchor="middle" font-size="8" fill="#7a5808">10 Sorted Keys (No Tag 63)</text>
+    <text x="582" y="88" text-anchor="middle" font-size="8" fill="#7a5808">nonce (Tag 21) = 0, 1, 2...</text>
+
+    <line x1="215" y1="73" x2="243" y2="73" stroke="#2f6ea6" stroke-width="1.4" marker-end="url(#arr)"/>
+    <line x1="455" y1="73" x2="483" y2="73" stroke="#2f6ea6" stroke-width="1.4" marker-end="url(#arr)"/>
+
+    <line x1="582" y1="102" x2="582" y2="132" stroke="#2f6ea6" stroke-width="1.4" marker-end="url(#arr)"/>
+
+    <rect x="445" y="134" width="235" height="54" rx="4" fill="#eef6ff" stroke="#2f6ea6" stroke-width="1.3"/>
+    <text x="562" y="152" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#133454">4. QP-Hash256 (Keccak-f[1600])</text>
+    <text x="562" y="166" text-anchor="middle" font-size="8" fill="#2f4f6f">SHA3-256(SHA3-256(HeaderJSON))</text>
+    <text x="562" y="179" text-anchor="middle" font-size="8" fill="#2f4f6f">CPU or Pool Worker Lease</text>
+
+    <rect x="245" y="134" width="170" height="54" rx="4" fill="#fde8e8" stroke="#b93838" stroke-width="1.3"/>
+    <text x="330" y="152" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#7f1d1d">5. Prefix Match?</text>
+    <text x="330" y="166" text-anchor="middle" font-size="8" fill="#7f1d1d">starts_with(Tag 20)</text>
+    <text x="330" y="179" text-anchor="middle" font-size="8" fill="#7f1d1d">No -&gt; nonce++</text>
+
+    <rect x="20" y="134" width="195" height="54" rx="4" fill="#e9f7ef" stroke="#2e7d53" stroke-width="1.5"/>
+    <text x="117" y="152" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#14452b">6. Mined Block Sealed</text>
+    <text x="117" y="166" text-anchor="middle" font-size="8" fill="#25593c">Tag 63 = block_hash</text>
+    <text x="117" y="179" text-anchor="middle" font-size="8" fill="#25593c">P2P Broadcast &amp; Disk Store</text>
+
+    <line x1="445" y1="161" x2="417" y2="161" stroke="#2f6ea6" stroke-width="1.4" marker-end="url(#arr)"/>
+    <line x1="245" y1="161" x2="217" y2="161" stroke="#2f6ea6" stroke-width="1.4" marker-end="url(#arr)"/>
+
+    <path d="M 330 188 L 330 212 L 562 212 L 562 190" fill="none" stroke="#b93838" stroke-width="1.2" stroke-dasharray="4,2" marker-end="url(#arr)"/>
+    <text x="446" y="224" text-anchor="middle" font-size="8" fill="#7f1d1d">Retry Loop: Increment Nonce (Tag 21)</text>
+  </svg>
+  <div class="figure-caption">Figure 2: End-to-end QuickPay block mining loop, Merkle commitment construction, and PoW seal verification.</div>
+</div>
+
+<p>
+  Because Tag <code>63</code> is excluded from the canonical 10-field header JSON, block-hash computation is non-circular. Mining iterates Tag <code>21</code> (<code>nonce</code>) until the resulting 64-character lowercase hexadecimal digest begins with Tag <code>20</code> (<code>difficulty_prefix</code>).
+</p>
+
+<h2>5. Network, Incentives, and Consensus Security</h2>
+<p>
+  QuickPay operates across three isolated networks distinguished by Tag <code>00</code>: <strong>Mainnet</strong> (<code>"00"</code>, 45s target block time), <strong>Testnet</strong> (<code>"01"</code>, 10s target block time), and <strong>Regtest</strong> (<code>"02"</code>, 10s target block time). Nodes discover peers, measure round-trip latency via <code>PING</code>/<code>PONG</code>, synchronize via batched inventory (<code>BATCHINV</code>) and pipelined <code>GETDATA</code>, and resolve competing forks using the highest cumulative valid-work chain rule.
+</p>
+<ul>
+  <li><strong>Subsidy &amp; Halving:</strong> Block rewards start at <code>100.00000000</code> QP and halve every <code>1,111,111</code> blocks (<code>~222,222,200</code> QP total supply cap).</li>
+  <li><strong>Coinbase Maturity:</strong> Newly mined rewards remain locked until <code>coinbase_maturity</code> confirmations (100 blocks on Mainnet, 20 on Testnet, 5 on Regtest) to prevent chain-reorganization double-spends.</li>
+  <li><strong>Fee-per-Weight &amp; Estimation:</strong> Mempool admission enforces a minimum fee-per-weight floor (<code>100</code> base units per weight byte) and provides 1–10 block target fee estimation (<code>estimatefee</code>).</li>
+  <li><strong>ASERT Difficulty Adjustment:</strong> Difficulty adjusts exponentially per block against target spacing and half-life (<code>3600s</code> Mainnet, <code>300s</code> Testnet, <code>60s</code> Regtest), stepping hex-prefix length within network bounds.</li>
+  <li><strong>Timestamp &amp; Reorg Hardening:</strong> Blocks must satisfy <code>timestamp &gt; MTP-11</code> (when height &ge; 11) and <code>timestamp &le; now + 300s</code>. Reorganizations are bounded by consensus checkpoints and <code>MAX_REORG_DEPTH = 100</code> blocks, while orphan blocks are capped at 8 per parent hash and 256 globally.</li>
+</ul>
+
+<h2>6. Block Weight, Storage, Pool Mining, and Qt Wallet</h2>
+<p>
+  To bound network propagation latency, block weight is capped at <code>max_block_weight = 100000</code>, summing the Segment 1 TLV size, 16-byte framing overhead, and per-transaction weight (<code>len(tx_json) + 16</code> when signed). Persisted blocks are stored atomically by validated 64-character lowercase hex hash to prevent path-traversal attacks and reloaded deterministically on startup, while the JSON-RPC server enforces a <code>3000ms</code> client socket timeout.
+</p>
+<p>
+  For collaborative mining, QuickPay supports both <strong>Public</strong> and token-gated <strong>Private</strong> mining pools. The pool coordinator assigns non-overlapping nonce leases to workers at an easier share difficulty, verifies shares in O(1), credits proportional payouts, and immediately broadcasts full <code>QKH-TLV-3S</code> blocks whenever a share satisfies the network difficulty target. End users interact through the <strong>QuickPay Core Wallet</strong> (Qt 6), featuring coin control, live node/peer inspection, fee selection, and auto-triggered <code>QPQR1:</code> barcode generation.
+</p>
+
+<h2>7. Conclusion</h2>
+<p>
+  We have presented QuickPay Chain, adapting the deterministic TLV payment philosophy of bank-developed QRIS systems into a self-sovereign, Proof-of-Work blockchain ledger. By combining strict two-segment TLV–JSON wire framing, uniform Double-SHA3-256 commitments, Ed25519-QP asymmetric and mutual <code>QPQR1:</code> signatures, fixed 8-decimal arithmetic, ASERT difficulty adjustment, and hardened timestamp/reorg rules, QuickPay achieves verifiable consensus without centralized clearing intermediaries.
+</p>
+
+<h2>References</h2>
+<div class="ref">[1] Bank Indonesia &amp; ASPI, <em>Quick Response Code Indonesian Standard (QRIS) Merchant-Presented Specification</em>, 2019.</div>
+<div class="ref">[2] S. Nakamoto, <em>Bitcoin: A Peer-to-Peer Electronic Cash System</em>, 2008.</div>
+<div class="ref">[3] National Institute of Standards and Technology (NIST), <em>SHA-3 Standard: Permutation-Based Hash and Extendable-Output Functions (FIPS PUB 202)</em>, 2015.</div>
+<div class="ref">[4] D. J. Bernstein et al., <em>High-speed high-security signatures (Ed25519)</em>, 2011.</div>
+<div class="ref">[5] QuickPay Chain Research Group, <em>QKH-TLV-3S Hardened Block Specification v1.2.0</em>, 2026.</div>
+
+</body>
+</html>
