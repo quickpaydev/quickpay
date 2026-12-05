@@ -458,12 +458,60 @@ static void test_pipelined_ibd_over_64_blocks() {
     node_b.stop();
 }
 
+static void test_seed_shutdown_peer_continuity() {
+    std::vector<uint8_t> pk(33, 0x06);
+    std::string miner_qkh = derive_qkh_address(pk);
+
+    NodeConfig cfg_seed;
+    cfg_seed.network = NetworkType::Regtest;
+    cfg_seed.p2p_port = 0;
+
+    NodeConfig cfg_b;
+    cfg_b.network = NetworkType::Regtest;
+    cfg_b.p2p_port = 0;
+
+    NodeConfig cfg_c;
+    cfg_c.network = NetworkType::Regtest;
+    cfg_c.p2p_port = 0;
+
+    QuickPayNode seed(cfg_seed);
+    QuickPayNode node_b(cfg_b);
+    QuickPayNode node_c(cfg_c);
+    seed.start();
+    node_b.start();
+    node_c.start();
+
+    seed.create_genesis(miner_qkh, Decimal::parse("100.00000000"), 1764835200ULL);
+    assert(node_b.connect_peer("127.0.0.1", seed.p2p_port()));
+    assert(wait_until([&]() { return node_b.get_status().height == 1; }, 3000));
+    assert(node_c.connect_peer("127.0.0.1", seed.p2p_port()));
+    assert(wait_until([&]() { return node_c.get_status().height == 1; }, 3000));
+
+    assert(wait_until([&]() {
+        return node_c.get_peers().size() >= 2 || node_b.get_peers().size() >= 2;
+    }, 3000));
+
+    seed.stop();
+
+    assert(wait_until([&]() {
+        return node_b.get_status().peer_count >= 1 && node_c.get_status().peer_count >= 1;
+    }, 3000));
+
+    node_b.mine_one_block(miner_qkh);
+    assert(wait_until([&]() { return node_c.get_status().height == 2; }, 3000));
+    assert(node_c.get_status().tip_hash == node_b.get_status().tip_hash);
+
+    node_b.stop();
+    node_c.stop();
+}
+
 int main() {
     test_multi_node_sync_mempool_and_rpc();
     test_fork_resolution_and_chain_reorg();
     test_security_and_weaknesses();
     test_risk_tiers_auth_storage_ping_and_pool();
     test_pipelined_ibd_over_64_blocks();
+    test_seed_shutdown_peer_continuity();
     std::cout << "ALL MULTI-NODE, RPC, REORG & SECURITY TESTS PASSED\n";
     return 0;
 }

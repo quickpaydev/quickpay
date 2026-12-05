@@ -27,6 +27,8 @@ public:
     bool is_open() const { return sock_ != INVALID_HANDLE_VAL; }
     void close();
 
+    std::string remote_ip() const;
+
     void set_timeout_ms(int ms);
 
     bool send_all(const std::string& data);

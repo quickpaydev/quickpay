@@ -169,6 +169,28 @@ TcpStream TcpStream::connect(const std::string& host, uint16_t port, int timeout
     return stream;
 }
 
+std::string TcpStream::remote_ip() const {
+    if (!is_open()) return "";
+    sockaddr_storage ss{};
+    socklen_t len = sizeof(ss);
+    if (getpeername(static_cast<SOCKET>(sock_), reinterpret_cast<sockaddr*>(&ss), &len) != 0) {
+        return "";
+    }
+    char buf[INET6_ADDRSTRLEN] = {};
+    if (ss.ss_family == AF_INET) {
+        const auto* sa = reinterpret_cast<const sockaddr_in*>(&ss);
+        if (inet_ntop(AF_INET, &sa->sin_addr, buf, sizeof(buf))) {
+            return std::string(buf);
+        }
+    } else if (ss.ss_family == AF_INET6) {
+        const auto* sa6 = reinterpret_cast<const sockaddr_in6*>(&ss);
+        if (inet_ntop(AF_INET6, &sa6->sin6_addr, buf, sizeof(buf))) {
+            return std::string(buf);
+        }
+    }
+    return "";
+}
+
 TcpListener::~TcpListener() {
     close();
 }

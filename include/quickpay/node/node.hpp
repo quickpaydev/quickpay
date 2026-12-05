@@ -47,6 +47,7 @@ struct NodeConfig {
 struct PeerInfo {
     uint64_t id = 0;
     std::string endpoint;
+    std::string remote_ip;
     uint16_t listen_port = 0;
     bool inbound = false;
     uint64_t height = 0;
@@ -188,6 +189,7 @@ private:
     mutable std::mutex peers_mu_;
     std::unordered_map<uint64_t, std::shared_ptr<PeerConn>> peers_;
     std::set<std::string> banned_endpoints_;
+    std::set<std::string> known_peers_;
     std::vector<std::pair<std::shared_ptr<PeerConn>, std::thread>> peer_threads_;
     std::atomic<uint64_t> next_peer_id_{1};
 
@@ -225,6 +227,9 @@ private:
     void emit_log(const std::string& category, const std::string& msg) const;
     void load_from_store();
     void persist_block_unlocked(const Block& b, bool full_rewrite = false);
+    void load_known_peers();
+    void save_known_peers_unlocked() const;
+    void record_known_peer(const std::string& ep);
 };
 
 }
