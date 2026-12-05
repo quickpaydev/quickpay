@@ -1365,6 +1365,11 @@ private:
                 if (!amt.is_positive()) throw std::runtime_error("Amount must be > 0");
                 if (fee.is_negative()) throw std::runtime_error("Fee cannot be negative");
 
+                std::vector<uint8_t> priv_bytes = hex_to_bytes(e->privkey_hex);
+                if (priv_bytes.size() != 32 || bytes_to_hex(derive_ed25519_public_key(priv_bytes)) != e->pubkey_hex) {
+                    throw std::runtime_error("Legacy pre-Ed25519 wallet address detected. Create a new address in QuickPay Core Wallet v1.1.0 to send.");
+                }
+
                 P2PTxQKH tx;
                 tx.from = e->address;
                 tx.to = to_addr;
@@ -1373,7 +1378,7 @@ private:
                 tx.nonce = nonce;
                 tx.script = "76a91400";
                 tx.pubkey = e->pubkey_hex;
-                tx.sign(hex_to_bytes(e->privkey_hex));
+                tx.sign(priv_bytes);
 
                 int64_t min_fpw = 100;
                 try {
@@ -1523,6 +1528,12 @@ private:
                 bp["address"] = JsonValue(e->address);
                 uint64_t nonce = static_cast<uint64_t>(rpc_call("getbalance", bp).as_object().at("nonce").as_int());
 
+                std::vector<uint8_t> priv_bytes = hex_to_bytes(e->privkey_hex);
+                if (priv_bytes.size() != 32 || bytes_to_hex(derive_ed25519_public_key(priv_bytes)) != e->pubkey_hex) {
+                    clear_barcode_preview();
+                    return;
+                }
+
                 P2PTxQKH tx;
                 tx.from = e->address;
                 tx.to = to_addr;
@@ -1531,7 +1542,7 @@ private:
                 tx.nonce = nonce;
                 tx.script = P2PTxQKH::QR_MUTUAL_SCRIPT;
                 tx.pubkey = e->pubkey_hex;
-                tx.sign(hex_to_bytes(e->privkey_hex));
+                tx.sign(priv_bytes);
 
                 std::string payload = tx.to_qr_payload();
                 last_qr_matrix_ = encode_qr_byte_mode(payload);
@@ -1587,7 +1598,13 @@ private:
         connect(inspect_btn, &QPushButton::clicked, this, [this]() {
             try {
                 P2PTxQKH tx = P2PTxQKH::from_qr_payload(qr_scan_input_->toPlainText().trimmed().toStdString());
-                bool ok = tx.verify_signature(default_signature_scheme());
+                bool pub_ok = false;
+                try {
+                    pub_ok = (derive_qkh_address(hex_to_bytes(tx.pubkey)) == tx.from);
+                } catch (...) {
+                    pub_ok = false;
+                }
+                bool ok = pub_ok && default_signature_scheme().verify(tx.pubkey, tx.signing_payload_bytes(), tx.sig);
                 QString info = QString::fromStdString(
                     "Payer Digital Signature: " + std::string(ok ? "VALID" : "INVALID") + "\n" +
                     "TxID: " + tx.tx_id() + "\n" +
@@ -1607,14 +1624,19 @@ private:
                 std::string rec_addr = qr_accept_combo_->currentData().toString().toStdString();
                 const GuiWalletEntry* rec = find_wallet_entry(rec_addr);
                 if (!rec) throw std::runtime_error("Select Recipient's address in your wallet");
+                std::vector<uint8_t> rec_priv = hex_to_bytes(rec->privkey_hex);
+                if (rec_priv.size() != 32 || bytes_to_hex(derive_ed25519_public_key(rec_priv)) != rec->pubkey_hex) {
+                    throw std::runtime_error("Selected Recipient address uses legacy pre-Ed25519 key format. Generate a new Recipient address first.");
+                }
                 P2PTxQKH tx = P2PTxQKH::from_qr_payload(qr_scan_input_->toPlainText().trimmed().toStdString());
-                if (!tx.verify_signature(default_signature_scheme())) {
+                if (derive_qkh_address(hex_to_bytes(tx.pubkey)) != tx.from ||
+                    !default_signature_scheme().verify(tx.pubkey, tx.signing_payload_bytes(), tx.sig)) {
                     throw std::runtime_error("Payer signature in Quick Pay Barcode is invalid");
                 }
                 if (tx.to != rec->address) {
                     throw std::runtime_error("Quick Pay Barcode Recipient (" + tx.to + ") does not match selected wallet address (" + rec->address + ")");
                 }
-                tx.counter_sign_recipient(hex_to_bytes(rec->privkey_hex), rec->pubkey_hex);
+                tx.counter_sign_recipient(rec_priv, rec->pubkey_hex);
                 JsonObject sp;
                 sp["tx"] = JsonValue(tx.to_json_object());
                 JsonValue res = rpc_call("sendrawtransaction", sp);
