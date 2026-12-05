@@ -519,6 +519,7 @@ JsonValue RpcServer::handle_request(const JsonValue& req) {
             po["height"] = JsonValue(p.height);
             po["id"] = JsonValue(p.id);
             po["inbound"] = JsonValue(p.inbound);
+            po["listen_port"] = JsonValue(static_cast<uint64_t>(p.listen_port));
             po["misbehavior_score"] = JsonValue(p.misbehavior_score);
             po["ping_ms"] = JsonValue(p.ping_ms);
             arr.emplace_back(std::move(po));

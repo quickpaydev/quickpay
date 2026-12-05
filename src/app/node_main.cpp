@@ -42,6 +42,7 @@ int main(int argc, char* argv[]) {
     NetworkParams net = get_network_params(NetworkType::Regtest);
     uint16_t rpc_port = net.default_rpc_port;
     cfg.network = net.type;
+    cfg.listen_addr = "0.0.0.0";
     cfg.p2p_port = net.default_p2p_port;
     cfg.rpc_port = rpc_port;
     std::string rpc_listen = "127.0.0.1";

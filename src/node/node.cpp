@@ -253,11 +253,29 @@ void QuickPayNode::stop() {
 void QuickPayNode::accept_loop() {
     auto last_ping = std::chrono::steady_clock::now();
     auto last_seed_check = last_ping;
+    auto last_addr_refresh = last_ping;
     while (running_.load()) {
         auto now = std::chrono::steady_clock::now();
         if (std::chrono::duration_cast<std::chrono::seconds>(now - last_ping).count() >= 15) {
             ping_peers();
             last_ping = now;
+        }
+        if (std::chrono::duration_cast<std::chrono::seconds>(now - last_addr_refresh).count() >= 30) {
+            last_addr_refresh = now;
+            std::vector<std::shared_ptr<PeerConn>> addr_targets;
+            {
+                std::lock_guard<std::mutex> lk(peers_mu_);
+                if (peers_.size() < config_.max_peers) {
+                    for (const auto& kv : peers_) {
+                        if (kv.second->alive.load() && kv.second->info.handshake_ok) {
+                            addr_targets.push_back(kv.second);
+                        }
+                    }
+                }
+            }
+            for (const auto& p : addr_targets) {
+                send_to_peer(p, P2PMessage{"GETADDR", "{}"});
+            }
         }
         if (std::chrono::duration_cast<std::chrono::seconds>(now - last_seed_check).count() >= 10) {
             last_seed_check = now;
@@ -531,10 +549,14 @@ bool QuickPayNode::handle_peer_message(const std::shared_ptr<PeerConn>& peer, co
                     peer->info.listen_port = static_cast<uint16_t>(lp);
                 }
             }
+            std::string adv_ep;
             if (!peer->info.inbound && !peer->info.endpoint.empty()) {
-                record_known_peer(peer->info.endpoint);
+                adv_ep = peer->info.endpoint;
+                record_known_peer(adv_ep);
             } else if (peer->info.inbound && peer->info.listen_port > 0 && !peer->info.remote_ip.empty()) {
-                record_known_peer(peer->info.remote_ip + ":" + std::to_string(peer->info.listen_port));
+                adv_ep = peer->info.remote_ip + ":" + std::to_string(peer->info.listen_port);
+                peer->info.endpoint = adv_ep;
+                record_known_peer(adv_ep);
             }
             peer->info.handshake_ok = true;
             emit_log("P2P", "Handshake OK peer=" + std::to_string(peer->info.id) +
@@ -542,6 +564,26 @@ bool QuickPayNode::handle_peer_message(const std::shared_ptr<PeerConn>& peer, co
 
             send_to_peer(peer, P2PMessage{"VERACK", "{}"});
             send_to_peer(peer, P2PMessage{"GETADDR", "{}"});
+
+            if (!adv_ep.empty()) {
+                JsonArray adv_arr;
+                adv_arr.emplace_back(adv_ep);
+                JsonObject adv_obj;
+                adv_obj["peers"] = JsonValue(std::move(adv_arr));
+                P2PMessage adv_msg{"ADDR", JsonValue(std::move(adv_obj)).dump_canonical()};
+                std::vector<std::shared_ptr<PeerConn>> others;
+                {
+                    std::lock_guard<std::mutex> lk(peers_mu_);
+                    for (const auto& kv : peers_) {
+                        if (kv.first != peer->info.id && kv.second->alive.load() && kv.second->info.handshake_ok) {
+                            others.push_back(kv.second);
+                        }
+                    }
+                }
+                for (const auto& op : others) {
+                    send_to_peer(op, adv_msg);
+                }
+            }
 
             auto now_us = std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
