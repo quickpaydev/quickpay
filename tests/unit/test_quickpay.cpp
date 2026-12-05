@@ -303,6 +303,17 @@ static void test_qr_payment_protocol_and_bmp() {
     assert(!qr_tx.verify_signature());
 
     std::string qr_payload = qr_tx.to_qr_payload();
+    assert(qr_payload.rfind("QPQR1:0000201", 0) == 0);
+    assert(qr_payload.find('{') == std::string::npos);
+    std::string bad_crc_payload = qr_payload;
+    bad_crc_payload.back() = (bad_crc_payload.back() == '0') ? '1' : '0';
+    bool bad_crc_threw = false;
+    try {
+        P2PTxQKH::from_qr_payload(bad_crc_payload);
+    } catch (...) {
+        bad_crc_threw = true;
+    }
+    assert(bad_crc_threw);
     QrMatrix qr = encode_qr_byte_mode(qr_payload);
     std::string bmp_path = (std::filesystem::temp_directory_path() / "qp_unit_qr_test.bmp").string();
     save_qr_bmp(qr, bmp_path, 5, 4);

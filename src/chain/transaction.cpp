@@ -1,6 +1,8 @@
 #include "quickpay/chain/transaction.hpp"
 #include "quickpay/core/address.hpp"
 
+#include <cstdio>
+#include <map>
 #include <stdexcept>
 
 namespace quickpay {
@@ -41,7 +43,30 @@ std::string P2PTxQKH::tx_id() const {
 }
 
 std::string P2PTxQKH::to_qr_payload() const {
-    return std::string("QPQR1:") + canonical_json();
+    auto tlv_field = [](const std::string& tag, const std::string& val) -> std::string {
+        if (val.size() > 999) {
+            throw std::invalid_argument("TLV QR field exceeds 999 bytes for tag " + tag);
+        }
+        char len_buf[4];
+        std::snprintf(len_buf, sizeof(len_buf), "%03zu", val.size());
+        return tag + std::string(len_buf) + val;
+    };
+
+    std::string body;
+    body += tlv_field("00", "01");
+    body += tlv_field("01", amount.to_string());
+    body += tlv_field("02", fee.to_string());
+    body += tlv_field("03", from);
+    body += tlv_field("04", std::to_string(nonce));
+    body += tlv_field("05", pubkey);
+    body += tlv_field("06", script);
+    body += tlv_field("07", sig);
+    body += tlv_field("08", to);
+
+    std::string crc_input = body + "63004";
+    std::string crc = hash256_hex(crc_input).substr(0, 4);
+    body += tlv_field("63", crc);
+    return std::string("QPQR1:") + body;
 }
 
 P2PTxQKH P2PTxQKH::from_qr_payload(const std::string& qr_payload) {
@@ -49,7 +74,80 @@ P2PTxQKH P2PTxQKH::from_qr_payload(const std::string& qr_payload) {
     if (qr_payload.size() <= prefix.size() || qr_payload.compare(0, prefix.size(), prefix) != 0) {
         throw std::invalid_argument("Invalid QuickPay QR payload prefix (expected QPQR1:)");
     }
-    return from_json(JsonValue::parse(qr_payload.substr(prefix.size())));
+    std::string body = qr_payload.substr(prefix.size());
+    if (body.empty() || body[0] == '{') {
+        throw std::invalid_argument("Legacy JSON QPQR1 is deprecated; TLV format required");
+    }
+
+    std::map<std::string, std::string> fields;
+    size_t pos = 0;
+    size_t crc_tag_pos = std::string::npos;
+    while (pos < body.size()) {
+        if (pos + 5 > body.size()) {
+            throw std::invalid_argument("Truncated TLV record in QPQR1 payload");
+        }
+        std::string tag = body.substr(pos, 2);
+        std::string len_str = body.substr(pos + 2, 3);
+        for (char c : len_str) {
+            if (c < '0' || c > '9') {
+                throw std::invalid_argument("Invalid TLV length in QPQR1 payload");
+            }
+        }
+        size_t len = static_cast<size_t>(std::stoul(len_str));
+        if (pos + 5 + len > body.size()) {
+            throw std::invalid_argument("TLV value exceeds QPQR1 payload bounds");
+        }
+        if (fields.count(tag)) {
+            throw std::invalid_argument("Duplicate TLV tag in QPQR1 payload: " + tag);
+        }
+        if (tag == "63") {
+            crc_tag_pos = pos;
+        }
+        fields[tag] = body.substr(pos + 5, len);
+        pos += 5 + len;
+    }
+
+    for (const char* req_tag : {"00", "01", "02", "03", "04", "05", "06", "07", "08", "63"}) {
+        if (!fields.count(req_tag)) {
+            throw std::invalid_argument(std::string("Missing mandatory TLV tag in QPQR1: ") + req_tag);
+        }
+    }
+    if (fields.at("00") != "01") {
+        throw std::invalid_argument("Unsupported QPQR1 TLV version");
+    }
+    if (crc_tag_pos == std::string::npos || crc_tag_pos + 9 != body.size()) {
+        throw std::invalid_argument("Tag 63 checksum must be the final 4-byte TLV field");
+    }
+    std::string expected_crc = hash256_hex(body.substr(0, crc_tag_pos) + "63004").substr(0, 4);
+    if (fields.at("63") != expected_crc) {
+        throw std::invalid_argument("QPQR1 TLV checksum (Tag 63) mismatch");
+    }
+
+    const std::string& amt_str = fields.at("01");
+    const std::string& fee_str = fields.at("02");
+    if (!Decimal::is_strict_fixed8(amt_str) || !Decimal::is_strict_fixed8(fee_str)) {
+        throw std::invalid_argument("Transaction amount and fee must be strict 8-decimal strings");
+    }
+    const std::string& nonce_str = fields.at("04");
+    if (nonce_str.empty()) {
+        throw std::invalid_argument("Empty nonce in QPQR1 TLV");
+    }
+    for (char c : nonce_str) {
+        if (c < '0' || c > '9') {
+            throw std::invalid_argument("Invalid nonce in QPQR1 TLV");
+        }
+    }
+
+    P2PTxQKH tx;
+    tx.amount = Decimal::parse(amt_str);
+    tx.fee = Decimal::parse(fee_str);
+    tx.from = fields.at("03");
+    tx.nonce = std::stoull(nonce_str);
+    tx.pubkey = fields.at("05");
+    tx.script = fields.at("06");
+    tx.sig = fields.at("07");
+    tx.to = fields.at("08");
+    return tx;
 }
 
 void P2PTxQKH::sign(const std::vector<uint8_t>& private_key, const ISignatureScheme& scheme) {
