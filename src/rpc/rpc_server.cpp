@@ -1,4 +1,5 @@
 #include "quickpay/rpc/rpc_server.hpp"
+#include "quickpay/core/address.hpp"
 #include "quickpay/crypto/crypto.hpp"
 
 #include <algorithm>
@@ -341,12 +342,30 @@ JsonValue RpcServer::handle_request(const JsonValue& req) {
     }
 
     if (method == "getbalance") {
-        if (!params.count("address") || !params.at("address").is_string()) {
-            return make_rpc_err(id, -32602, "Missing 'address' parameter");
+        std::string addr;
+        std::string pubkey_out;
+        if (params.count("address") && params.at("address").is_string()) {
+            addr = params.at("address").as_string();
+        } else if (params.count("pubkey") && params.at("pubkey").is_string()) {
+            std::string pub_hex = params.at("pubkey").as_string();
+            for (char& c : pub_hex) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            std::vector<uint8_t> pub_bytes;
+            try {
+                pub_bytes = hex_to_bytes(pub_hex);
+            } catch (...) {
+                return make_rpc_err(id, -32602, "Invalid 'pubkey' hex");
+            }
+            if (pub_bytes.size() != 32 && pub_bytes.size() != 33 && pub_bytes.size() != 65) {
+                return make_rpc_err(id, -32602, "Invalid 'pubkey' length (expected compressed 33-byte or 32-byte key)");
+            }
+            addr = derive_qkh_address(pub_bytes);
+            pubkey_out = std::move(pub_hex);
+        } else {
+            return make_rpc_err(id, -32602, "Missing 'address' or 'pubkey' parameter");
         }
-        const std::string& addr = params.at("address").as_string();
         JsonObject res;
         res["address"] = JsonValue(addr);
+        if (!pubkey_out.empty()) res["pubkey"] = JsonValue(pubkey_out);
         res["balance"] = JsonValue(node_.balance_of(addr).to_string());
         res["immature_balance"] = JsonValue(node_.immature_balance_of(addr).to_string());
         res["nonce"] = JsonValue(node_.nonce_of(addr));
@@ -383,11 +402,28 @@ JsonValue RpcServer::handle_request(const JsonValue& req) {
         return make_rpc_ok(id, JsonValue(std::move(res)));
     }
 
-    if (method == "getaddresstxs") {
-        if (!params.count("address") || !params.at("address").is_string()) {
-            return make_rpc_err(id, -32602, "Missing 'address' parameter");
+    if (method == "getaddresstxs" || method == "searchaddressbypubkey" || method == "getaddressbypubkey") {
+        std::string addr;
+        std::string pubkey_out;
+        if (method == "getaddresstxs" && params.count("address") && params.at("address").is_string()) {
+            addr = params.at("address").as_string();
+        } else if (params.count("pubkey") && params.at("pubkey").is_string()) {
+            std::string pub_hex = params.at("pubkey").as_string();
+            for (char& c : pub_hex) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            std::vector<uint8_t> pub_bytes;
+            try {
+                pub_bytes = hex_to_bytes(pub_hex);
+            } catch (...) {
+                return make_rpc_err(id, -32602, "Invalid 'pubkey' hex");
+            }
+            if (pub_bytes.size() != 32 && pub_bytes.size() != 33 && pub_bytes.size() != 65) {
+                return make_rpc_err(id, -32602, "Invalid 'pubkey' length (expected compressed 33-byte or 32-byte key)");
+            }
+            addr = derive_qkh_address(pub_bytes);
+            pubkey_out = std::move(pub_hex);
+        } else {
+            return make_rpc_err(id, -32602, method == "getaddresstxs" ? "Missing 'address' or 'pubkey' parameter" : "Missing 'pubkey' parameter");
         }
-        const std::string& addr = params.at("address").as_string();
         size_t limit = 100;
         if (params.count("limit") && params.at("limit").is_int() && params.at("limit").as_int() > 0) {
             limit = std::min<size_t>(500, static_cast<size_t>(params.at("limit").as_int()));
@@ -412,6 +448,7 @@ JsonValue RpcServer::handle_request(const JsonValue& req) {
         }
         JsonObject res;
         res["address"] = JsonValue(addr);
+        if (!pubkey_out.empty()) res["pubkey"] = JsonValue(pubkey_out);
         res["balance"] = JsonValue(node_.balance_of(addr).to_string());
         res["immature_balance"] = JsonValue(node_.immature_balance_of(addr).to_string());
         res["nonce"] = JsonValue(node_.nonce_of(addr));
