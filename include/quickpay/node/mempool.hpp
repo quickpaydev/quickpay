@@ -39,6 +39,7 @@ public:
     bool contains(const std::string& tx_id) const;
     std::optional<P2PTxQKH> get(const std::string& tx_id) const;
     std::vector<std::string> tx_ids() const;
+    uint64_t next_nonce_for_sender(const std::string& sender, uint64_t confirmed_nonce) const;
     size_t size() const { return txs_by_id_.size(); }
     void clear();
 

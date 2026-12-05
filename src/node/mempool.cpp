@@ -27,6 +27,21 @@ std::vector<std::string> Mempool::tx_ids() const {
     return out;
 }
 
+uint64_t Mempool::next_nonce_for_sender(const std::string& sender, uint64_t confirmed_nonce) const {
+    uint64_t next_n = confirmed_nonce;
+    auto it = by_sender_nonce_.find(sender);
+    if (it == by_sender_nonce_.end()) return next_n;
+    for (const auto& kv : it->second) {
+        if (kv.first < next_n) continue;
+        if (kv.first == next_n) {
+            ++next_n;
+        } else {
+            break;
+        }
+    }
+    return next_n;
+}
+
 void Mempool::clear() {
     txs_by_id_.clear();
     by_sender_nonce_.clear();

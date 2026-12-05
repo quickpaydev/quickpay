@@ -104,6 +104,11 @@ static void test_multi_node_sync_mempool_and_rpc() {
     JsonValue send_resp = RpcClient::call("127.0.0.1", rpc_a.port(), "sendrawtransaction", send_params);
     assert(send_resp.as_object().at("error").is_null());
     assert(node_a.get_status().mempool_size == 1);
+    assert(node_a.nonce_of(alice) == 1);
+    JsonObject bal_params;
+    bal_params["address"] = JsonValue(alice);
+    JsonValue bal_resp = RpcClient::call("127.0.0.1", rpc_a.port(), "getbalance", bal_params);
+    assert(bal_resp.as_object().at("result").as_object().at("nonce").as_int() == 1);
     assert(wait_until([&]() { return node_b.get_status().mempool_size == 1; }));
 
     JsonValue tmpl_resp = RpcClient::call("127.0.0.1", rpc_a.port(), "getblocktemplate");

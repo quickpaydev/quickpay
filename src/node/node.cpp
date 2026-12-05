@@ -1039,7 +1039,7 @@ Decimal QuickPayNode::immature_balance_of(const std::string& qkh_addr) const {
 
 uint64_t QuickPayNode::nonce_of(const std::string& qkh_addr) const {
     std::lock_guard<std::mutex> lk(state_mu_);
-    return chain_.nonce_of(qkh_addr);
+    return mempool_.next_nonce_for_sender(qkh_addr, chain_.nonce_of(qkh_addr));
 }
 
 std::vector<std::string> QuickPayNode::mempool_tx_ids() const {
