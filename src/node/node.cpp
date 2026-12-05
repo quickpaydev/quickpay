@@ -508,6 +508,17 @@ bool QuickPayNode::handle_peer_message(const std::shared_ptr<PeerConn>& peer, co
                 else if (kind == "tx") need = !mempool_.contains(id);
             }
             if (need) {
+                if (kind == "block") {
+                    bool syncing_from_peer = false;
+                    {
+                        std::lock_guard<std::mutex> lk(peer->sync_mu);
+                        syncing_from_peer = !peer->sync_queue.empty() || !peer->inflight_blocks.empty();
+                    }
+                    if (syncing_from_peer) {
+                        peer->info.height += 1;
+                        return true;
+                    }
+                }
                 JsonObject req;
                 req["id"] = JsonValue(id);
                 req["type"] = JsonValue(kind);
@@ -558,7 +569,9 @@ bool QuickPayNode::handle_peer_message(const std::shared_ptr<PeerConn>& peer, co
             std::string arrived_hash;
             ValidationResult res = submit_wire_block_internal(msg.payload, peer->info.id, &arrived_hash);
             if (!res.valid) {
-                penalize_peer(peer, 50, res.reason);
+                if (res.reason.find("Orphan block pool") == std::string::npos) {
+                    penalize_peer(peer, 50, res.reason);
+                }
                 return peer->alive.load();
             }
             std::string missing_parent;
@@ -583,7 +596,9 @@ bool QuickPayNode::handle_peer_message(const std::shared_ptr<PeerConn>& peer, co
                 if (!arrived_hash.empty()) {
                     peer->inflight_blocks.erase(arrived_hash);
                 }
-                if (!missing_parent.empty() &&
+                bool in_batch_sync = !peer->sync_queue.empty() || !peer->inflight_blocks.empty();
+                if (!in_batch_sync &&
+                    !missing_parent.empty() &&
                     !peer->inflight_blocks.count(missing_parent) &&
                     std::find(peer->sync_queue.begin(), peer->sync_queue.end(), missing_parent) == peer->sync_queue.end()) {
                     peer->sync_queue.push_front(missing_parent);
