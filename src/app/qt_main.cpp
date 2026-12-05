@@ -13,6 +13,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
+#include <QCloseEvent>
 #include <QComboBox>
 #include <QDateTime>
 #include <QDialog>
@@ -42,6 +43,7 @@
 #include <QSpinBox>
 #include <QSplashScreen>
 #include <QSplitter>
+#include <QStandardPaths>
 #include <QStatusBar>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -108,6 +110,13 @@ static std::vector<GuiWalletEntry> gui_load_wallet(const std::string& path) {
 }
 
 static void gui_save_wallet(const std::string& path, const std::vector<GuiWalletEntry>& entries, bool as_dat = false) {
+    if (path.empty()) return;
+    fs::path p(path);
+    if (p.has_parent_path()) {
+        std::error_code ec;
+        fs::create_directories(p.parent_path(), ec);
+    }
+    bool write_dat = as_dat || (path.size() >= 4 && path.compare(path.size() - 4, 4, ".dat") == 0);
     JsonArray arr;
     for (const auto& e : entries) {
         JsonObject o;
@@ -124,7 +133,7 @@ static void gui_save_wallet(const std::string& path, const std::vector<GuiWallet
     {
         std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
         if (!ofs) throw std::runtime_error("Cannot write wallet file: " + path);
-        if (as_dat) ofs << "QPWALLET1\n";
+        if (write_dat) ofs << "QPWALLET1\n";
         ofs << JsonValue(std::move(root)).dump_canonical() << "\n";
     }
     fs::rename(tmp, path);
@@ -281,7 +290,7 @@ public:
         token_edit_->setPlaceholderText("RPC Token");
         token_edit_->setEchoMode(QLineEdit::Password);
         token_edit_->setMaximumWidth(115);
-        wallet_edit_ = new QLineEdit("quickpay_wallet.json");
+        wallet_edit_ = new QLineEdit(opt_wallet_path_);
         wallet_edit_->setMaximumWidth(155);
 
         node_toggle_btn_ = new QPushButton("Start Node");
@@ -339,6 +348,19 @@ public:
         stop_embedded_node();
     }
 
+protected:
+    void closeEvent(QCloseEvent* event) override {
+        save_all_wallets();
+        save_settings();
+        if (opt_minimize_on_close_) {
+            event->ignore();
+            showMinimized();
+            return;
+        }
+        stop_embedded_node();
+        event->accept();
+    }
+
 private:
     bool opt_autostart_ = false;
     bool opt_prune_enabled_ = false;
@@ -352,6 +374,8 @@ private:
     bool opt_minimize_on_close_ = false;
     QString opt_unit_ = "QP";
     bool opt_dark_mode_ = false;
+    QString opt_wallet_path_;
+    QString opt_imported_dat_path_;
 
     QComboBox* net_combo_ = nullptr;
     QLineEdit* host_edit_ = nullptr;
@@ -424,6 +448,23 @@ private:
     std::unique_ptr<QuickPayNode> embedded_node_;
     std::unique_ptr<RpcServer> embedded_rpc_;
     std::vector<GuiWalletEntry> wallet_entries_;
+    std::vector<JsonObject> recent_tx_cache_;
+
+    void save_all_wallets() {
+        try {
+            if (wallet_edit_) {
+                QString cur = wallet_edit_->text().trimmed();
+                if (!cur.isEmpty()) {
+                    opt_wallet_path_ = cur;
+                    gui_save_wallet(cur.toStdString(), wallet_entries_);
+                }
+            }
+            if (!opt_imported_dat_path_.isEmpty() && opt_imported_dat_path_ != opt_wallet_path_) {
+                gui_save_wallet(opt_imported_dat_path_.toStdString(), wallet_entries_, true);
+            }
+        } catch (...) {
+        }
+    }
 
     void load_settings() {
         QSettings s("QuickPay", "QuickPayCore");
@@ -439,6 +480,12 @@ private:
         opt_minimize_on_close_ = s.value("minimize_on_close", false).toBool();
         opt_unit_ = s.value("unit", "QP").toString();
         opt_dark_mode_ = s.value("dark_mode", false).toBool();
+        QString default_wallet = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/wallet.dat";
+        if (fs::exists("quickpay_wallet.json")) {
+            default_wallet = "quickpay_wallet.json";
+        }
+        opt_wallet_path_ = s.value("wallet_path", default_wallet).toString();
+        opt_imported_dat_path_ = s.value("imported_dat_path", "").toString();
         apply_theme(opt_dark_mode_);
     }
 
@@ -456,6 +503,8 @@ private:
         s.setValue("minimize_on_close", opt_minimize_on_close_);
         s.setValue("unit", opt_unit_);
         s.setValue("dark_mode", opt_dark_mode_);
+        s.setValue("wallet_path", opt_wallet_path_);
+        s.setValue("imported_dat_path", opt_imported_dat_path_);
         QSettings run_reg("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", QSettings::NativeFormat);
         if (opt_autostart_) {
             run_reg.setValue("QuickPayCore", "\"" + QApplication::applicationFilePath().replace("/", "\\") + "\"");
@@ -565,6 +614,8 @@ private:
             QString fp = QFileDialog::getOpenFileName(this, "Select Wallet File", "", "Wallet Files (*.json *.dat)");
             if (!fp.isEmpty()) {
                 wallet_edit_->setText(fp);
+                opt_wallet_path_ = fp;
+                save_settings();
                 reload_wallet_combos();
                 refresh_all();
             }
@@ -859,7 +910,7 @@ private:
             auto pub = gui_derive_pubkey(priv);
             std::string addr = derive_qkh_address(pub);
             wallet_entries_.push_back({lbl.trimmed().toStdString(), addr, bytes_to_hex(pub), bytes_to_hex(priv)});
-            gui_save_wallet(wallet_edit_->text().toStdString(), wallet_entries_);
+            save_all_wallets();
             reload_wallet_combos();
             int idx = active_addr_combo_->findData(QString::fromStdString(addr));
             if (idx >= 0) active_addr_combo_->setCurrentIndex(idx);
@@ -885,7 +936,7 @@ private:
             std::string addr = derive_qkh_address(pub);
             if (!find_wallet_entry(addr)) {
                 wallet_entries_.push_back({lbl.trimmed().toStdString(), addr, bytes_to_hex(pub), bytes_to_hex(priv)});
-                gui_save_wallet(wallet_edit_->text().toStdString(), wallet_entries_);
+                save_all_wallets();
             }
             reload_wallet_combos();
             int idx = active_addr_combo_->findData(QString::fromStdString(addr));
@@ -929,7 +980,9 @@ private:
                     ++added;
                 }
             }
-            gui_save_wallet(wallet_edit_->text().toStdString(), wallet_entries_);
+            opt_imported_dat_path_ = fp;
+            save_all_wallets();
+            save_settings();
             reload_wallet_combos();
             refresh_all();
             QMessageBox::information(this, "Import wallet.dat", QString("Imported %1 new address(es).").arg(added));
@@ -942,7 +995,9 @@ private:
         QString fp = QFileDialog::getSaveFileName(this, "Export wallet.dat", "wallet.dat", "Wallet Data (*.dat)");
         if (fp.isEmpty()) return;
         try {
+            opt_imported_dat_path_ = fp;
             gui_save_wallet(fp.toStdString(), wallet_entries_, true);
+            save_settings();
             QMessageBox::information(this, "Export wallet.dat", "Exported wallet.dat successfully.");
         } catch (const std::exception& e) {
             QMessageBox::critical(this, "Export wallet.dat Error", e.what());
@@ -1030,8 +1085,14 @@ private:
         recent_tx_table_->setHorizontalHeaderLabels({"Direction", "Amount", "Confirmations", "Height", "Counterparty", "Tx / Block Hash"});
         recent_tx_table_->horizontalHeader()->setStretchLastSection(true);
         recent_tx_table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        lay->addWidget(new QLabel("Recent Transactions:"));
+        recent_tx_table_->setSelectionBehavior(QAbstractItemView::SelectRows);
+        recent_tx_table_->setSelectionMode(QAbstractItemView::SingleSelection);
+        lay->addWidget(new QLabel("Recent Transactions (double-click for details):"));
         lay->addWidget(recent_tx_table_, 1);
+
+        connect(recent_tx_table_, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
+            show_tx_detail_dialog(row);
+        });
 
         connect(active_addr_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { refresh_all(); });
         connect(new_addr_btn, &QPushButton::clicked, this, [this]() { create_new_address(); });
@@ -1041,6 +1102,115 @@ private:
         });
 
         tabs_->addTab(page, "Overview");
+    }
+
+    void show_tx_detail_dialog(int row) {
+        if (row < 0 || row >= static_cast<int>(recent_tx_cache_.size())) return;
+        const JsonObject& tx_summary = recent_tx_cache_[static_cast<size_t>(row)];
+        std::string dir = tx_summary.at("direction").as_string();
+        std::string tx_id = tx_summary.at("tx_id").as_string();
+        std::string from_addr = tx_summary.at("from").as_string();
+        std::string to_addr = tx_summary.at("to").as_string();
+        std::string amt_str = tx_summary.at("amount").as_string();
+        int64_t confs = tx_summary.at("confirmations").as_int();
+        int64_t height = tx_summary.at("block_height").as_int();
+
+        std::string block_hash = "-";
+        std::string date_str = "-";
+        std::string fee_str = "-";
+        std::string nonce_str = "-";
+        std::string script_str = "-";
+        std::string raw_json = JsonValue(tx_summary).dump_canonical();
+
+        if (height >= 0) {
+            try {
+                JsonObject bp;
+                bp["height"] = JsonValue(height);
+                JsonValue blk_val = rpc_call("getblock", bp);
+                const auto& bo = blk_val.as_object();
+                block_hash = bo.at("block_hash").as_string();
+                int64_t ts = bo.at("timestamp").as_int();
+                date_str = QDateTime::fromSecsSinceEpoch(ts).toString("yyyy-MM-dd HH:mm:ss (UTC+local)").toStdString();
+                if (dir == "coinbase") {
+                    fee_str = "0.00000000 QP (Block Reward)";
+                    script_str = "Coinbase";
+                    raw_json = blk_val.dump_canonical();
+                } else {
+                    const auto& btxs = bo.at("txs").as_array();
+                    for (const auto& item : btxs) {
+                        const auto& bt = item.as_object();
+                        if (bt.count("tx_id") && bt.at("tx_id").as_string() == tx_id) {
+                            fee_str = format_qp_amount_str(bt.at("fee").as_string()).toStdString();
+                            nonce_str = std::to_string(bt.at("nonce").as_int());
+                            std::string sc = bt.at("script").as_string();
+                            script_str = (sc == P2PTxQKH::QR_MUTUAL_SCRIPT) ? (sc + " (Quick Pay Barcode Mutual)") : sc;
+                            raw_json = item.dump_canonical();
+                            break;
+                        }
+                    }
+                }
+            } catch (...) {
+            }
+        }
+
+        QDialog dlg(this);
+        dlg.setWindowTitle("Transaction Details");
+        dlg.resize(680, 480);
+        auto* vlay = new QVBoxLayout(&dlg);
+        auto* form = new QFormLayout();
+
+        auto make_ro_val = [](const QString& text) {
+            auto* lbl = new QLabel(text);
+            lbl->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+            lbl->setWordWrap(true);
+            return lbl;
+        };
+
+        QString status_text = (confs > 0)
+            ? QString("Confirmed (%1 confirmations, Block #%2)").arg(confs).arg(height)
+            : QString("Unconfirmed (In Mempool)");
+        QString type_text = QString::fromStdString(dir);
+        if (dir == "coinbase") type_text = "Mined (Coinbase Reward)";
+        else if (dir == "send") type_text = "Sent";
+        else if (dir == "receive") type_text = "Received";
+
+        form->addRow("Status:", make_ro_val(status_text));
+        form->addRow("Type:", make_ro_val(type_text));
+        form->addRow("Date:", make_ro_val(QString::fromStdString(date_str)));
+        form->addRow("From:", make_ro_val(QString::fromStdString(from_addr)));
+        form->addRow("To:", make_ro_val(QString::fromStdString(to_addr)));
+        form->addRow("Amount:", make_ro_val(format_qp_amount_str(amt_str)));
+        form->addRow("Fee:", make_ro_val(QString::fromStdString(fee_str)));
+        if (nonce_str != "-") form->addRow("Account Nonce:", make_ro_val(QString::fromStdString(nonce_str)));
+        form->addRow("Script:", make_ro_val(QString::fromStdString(script_str)));
+        form->addRow("Transaction ID:", make_ro_val(QString::fromStdString(tx_id)));
+        form->addRow("Block Hash:", make_ro_val(QString::fromStdString(block_hash)));
+        vlay->addLayout(form);
+
+        vlay->addWidget(new QLabel("Raw Transaction JSON:"));
+        auto* raw_view = new QPlainTextEdit();
+        raw_view->setReadOnly(true);
+        raw_view->setPlainText(pretty_json(raw_json));
+        vlay->addWidget(raw_view, 1);
+
+        auto* btn_row = new QHBoxLayout();
+        auto* copy_tx_btn = new QPushButton("Copy TxID");
+        auto* copy_blk_btn = new QPushButton("Copy Block Hash");
+        auto* close_btn = new QPushButton("Close");
+        btn_row->addWidget(copy_tx_btn);
+        btn_row->addWidget(copy_blk_btn);
+        btn_row->addStretch(1);
+        btn_row->addWidget(close_btn);
+        vlay->addLayout(btn_row);
+
+        connect(copy_tx_btn, &QPushButton::clicked, &dlg, [&]() {
+            QApplication::clipboard()->setText(QString::fromStdString(tx_id));
+        });
+        connect(copy_blk_btn, &QPushButton::clicked, &dlg, [&]() {
+            if (block_hash != "-") QApplication::clipboard()->setText(QString::fromStdString(block_hash));
+        });
+        connect(close_btn, &QPushButton::clicked, &dlg, &QDialog::accept);
+        dlg.exec();
     }
 
     void setup_send_tab() {
@@ -1653,9 +1823,12 @@ private:
                 nonce_lbl_->setText(QString::number(ao.at("nonce").as_int()));
 
                 const auto& txs = ao.at("transactions").as_array();
+                recent_tx_cache_.clear();
+                recent_tx_cache_.reserve(txs.size());
                 recent_tx_table_->setRowCount(static_cast<int>(txs.size()));
                 for (int i = 0; i < static_cast<int>(txs.size()); ++i) {
                     const auto& to = txs[i].as_object();
+                    recent_tx_cache_.push_back(to);
                     std::string dir = to.at("direction").as_string();
                     std::string cp = (dir == "send") ? to.at("to").as_string() : to.at("from").as_string();
                     auto* dir_item = new QTableWidgetItem(QString::fromStdString(dir));
