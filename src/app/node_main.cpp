@@ -46,6 +46,8 @@ int main(int argc, char* argv[]) {
     cfg.rpc_port = rpc_port;
     std::string rpc_listen = "127.0.0.1";
     std::string rpc_token;
+    std::string mining_listen = "0.0.0.0";
+    uint16_t mining_port = 0;
     bool daemon_mode = false;
     bool no_dns_seed = false;
 
@@ -66,6 +68,10 @@ int main(int argc, char* argv[]) {
             rpc_listen = argv[++i];
         } else if (arg == "--rpc-token" && i + 1 < argc) {
             rpc_token = argv[++i];
+        } else if (arg == "--mining-port" && i + 1 < argc) {
+            mining_port = static_cast<uint16_t>(std::stoi(argv[++i]));
+        } else if (arg == "--mining-listen" && i + 1 < argc) {
+            mining_listen = argv[++i];
         } else if (arg == "--data-dir" && i + 1 < argc) {
             cfg.data_dir = argv[++i];
         } else if (arg == "--diff" && i + 1 < argc) {
@@ -112,6 +118,12 @@ int main(int argc, char* argv[]) {
     RpcServer rpc(node, rpc_listen, cfg.rpc_port, rpc_token);
     rpc.start();
 
+    std::unique_ptr<RpcServer> mining_rpc;
+    if (mining_port > 0) {
+        mining_rpc = std::make_unique<RpcServer>(node, mining_listen, mining_port, "", true);
+        mining_rpc->start();
+    }
+
     NodeStatus st = node.get_status();
     {
         std::lock_guard<std::mutex> lk(g_log_mu);
@@ -123,6 +135,7 @@ int main(int argc, char* argv[]) {
                   << " Max Weight     : " << cfg.max_block_weight << "\n"
                   << " P2P Listen     : " << cfg.listen_addr << ":" << node.p2p_port() << "\n"
                   << " RPC Listen     : " << rpc_listen << ":" << rpc.port() << "\n"
+                  << (mining_rpc ? (" Mining Listen  : " + mining_listen + ":" + std::to_string(mining_rpc->port()) + " (public mining-only)\n") : "")
                   << " Data Dir       : " << (cfg.data_dir.empty() ? "(in-memory)" : cfg.data_dir) << "\n"
                   << " Chain Height   : " << st.height << " (tip=" << st.tip_hash << ")\n"
                   << " Mode           : " << (daemon_mode ? "Daemon (Ctrl+C to stop)" : "Interactive CLI (type 'help')") << "\n"
@@ -210,6 +223,7 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    if (mining_rpc) mining_rpc->stop();
     rpc.stop();
     node.stop();
     std::cout << "QuickPay Node stopped cleanly.\n";

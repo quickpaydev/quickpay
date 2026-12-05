@@ -7,6 +7,7 @@ ENV_FILE="/etc/quickpay/testnet.env"
 SERVICE_FILE="/etc/systemd/system/quickpay-testnet.service"
 P2P_PORT=11151
 RPC_PORT=11152
+MINING_PORT=11153
 
 if [[ $EUID -ne 0 ]]; then
   echo "Run as root" >&2
@@ -43,6 +44,7 @@ ufw default deny incoming
 ufw default allow outgoing
 ufw allow 22/tcp comment 'SSH'
 ufw allow ${P2P_PORT}/tcp comment 'QuickPay Testnet P2P'
+ufw allow ${MINING_PORT}/tcp comment 'QuickPay Testnet Public Mining'
 ufw --force enable
 
 cat > "$SERVICE_FILE" <<EOF
@@ -56,7 +58,7 @@ Type=simple
 User=quickpay
 Group=quickpay
 EnvironmentFile=$ENV_FILE
-ExecStart=$SRC_DIR/build/quickpay_node --network testnet --daemon --listen 0.0.0.0 --p2p-port $P2P_PORT --rpc-listen 127.0.0.1 --rpc-port $RPC_PORT --rpc-token \${RPC_TOKEN} --data-dir $DATA_DIR
+ExecStart=$SRC_DIR/build/quickpay_node --network testnet --daemon --listen 0.0.0.0 --p2p-port $P2P_PORT --rpc-listen 127.0.0.1 --rpc-port $RPC_PORT --rpc-token \${RPC_TOKEN} --mining-listen 0.0.0.0 --mining-port $MINING_PORT --data-dir $DATA_DIR
 Restart=on-failure
 RestartSec=5
 LimitNOFILE=65536

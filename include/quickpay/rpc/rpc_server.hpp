@@ -16,7 +16,8 @@ public:
     RpcServer(QuickPayNode& node,
               std::string bind_addr = "127.0.0.1",
               uint16_t port = 0,
-              std::string auth_token = "");
+              std::string auth_token = "",
+              bool mining_only = false);
     ~RpcServer();
 
     RpcServer(const RpcServer&) = delete;
@@ -34,6 +35,7 @@ private:
     std::string bind_addr_;
     uint16_t requested_port_ = 0;
     std::string auth_token_;
+    bool mining_only_ = false;
 
     TcpListener listener_;
     std::atomic<uint16_t> bound_port_{0};

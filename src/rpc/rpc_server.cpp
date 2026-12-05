@@ -127,8 +127,8 @@ std::string build_http_response(int status_code, const std::string& json_body) {
 
 }
 
-RpcServer::RpcServer(QuickPayNode& node, std::string bind_addr, uint16_t port, std::string auth_token)
-    : node_(node), bind_addr_(std::move(bind_addr)), requested_port_(port), auth_token_(std::move(auth_token)) {}
+RpcServer::RpcServer(QuickPayNode& node, std::string bind_addr, uint16_t port, std::string auth_token, bool mining_only)
+    : node_(node), bind_addr_(std::move(bind_addr)), requested_port_(port), auth_token_(std::move(auth_token)), mining_only_(mining_only) {}
 
 RpcServer::~RpcServer() {
     stop();
@@ -191,6 +191,16 @@ JsonValue RpcServer::handle_request(const JsonValue& req) {
         return make_rpc_err(id, -32600, "Missing method");
     }
     const std::string& method = obj.at("method").as_string();
+    if (mining_only_) {
+        bool allowed = (method == "getblockchaininfo" ||
+                        method == "getblocktemplate" ||
+                        method == "submitblock" ||
+                        method == "pool_get_work" ||
+                        method == "pool_submit_share");
+        if (!allowed) {
+            return make_rpc_err(id, -32601, "Method not permitted on public mining port");
+        }
+    }
     JsonObject params;
     if (obj.count("params") && obj.at("params").is_object()) {
         params = obj.at("params").as_object();
