@@ -363,6 +363,10 @@ JsonValue RpcServer::handle_request(const JsonValue& req) {
         res["from"] = JsonValue(info->tx.from);
         res["in_mempool"] = JsonValue(info->in_mempool);
         res["nonce"] = JsonValue(info->tx.nonce);
+        if (info->tx.is_qr_mutual()) {
+            res["payload"] = JsonValue(info->tx.to_qr_payload());
+            res["sig"] = JsonValue(info->tx.sig);
+        }
         res["script"] = JsonValue(info->tx.script);
         res["timestamp"] = JsonValue(info->timestamp);
         res["to"] = JsonValue(info->tx.to);
