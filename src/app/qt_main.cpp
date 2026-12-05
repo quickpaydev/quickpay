@@ -74,13 +74,265 @@ static std::vector<uint8_t> gui_derive_pubkey(const std::vector<uint8_t>& priv) 
     return derive_ed25519_public_key(priv);
 }
 
-static std::vector<uint8_t> gui_random_privkey() {
+static std::vector<uint8_t> gui_random_bytes(size_t count) {
     std::random_device rd;
-    std::vector<uint8_t> priv(32);
-    for (size_t i = 0; i < 32; ++i) {
-        priv[i] = static_cast<uint8_t>(rd() & 0xFF);
+    std::vector<uint8_t> out(count);
+    for (size_t i = 0; i < count; ++i) {
+        out[i] = static_cast<uint8_t>(rd() & 0xFF);
     }
-    return priv;
+    return out;
+}
+
+static std::vector<uint8_t> gui_random_privkey() {
+    return gui_random_bytes(32);
+}
+
+struct GuiDerivedKeys {
+    std::array<uint8_t, 32> enc_key{};
+    std::array<uint8_t, 32> mac_key{};
+};
+
+static GuiDerivedKeys gui_derive_wallet_keys(const std::string& passphrase, const std::vector<uint8_t>& salt) {
+    std::vector<uint8_t> buf;
+    buf.reserve(64 + salt.size() + passphrase.size());
+    buf.insert(buf.end(), salt.begin(), salt.end());
+    buf.insert(buf.end(), passphrase.begin(), passphrase.end());
+    Digest64 st = sha3_512(buf);
+    for (int round = 0; round < 100000; ++round) {
+        buf.clear();
+        buf.insert(buf.end(), st.begin(), st.end());
+        buf.insert(buf.end(), salt.begin(), salt.end());
+        buf.insert(buf.end(), passphrase.begin(), passphrase.end());
+        st = sha3_512(buf);
+    }
+    GuiDerivedKeys dk;
+    std::copy_n(st.begin(), 32, dk.enc_key.begin());
+    std::copy_n(st.begin() + 32, 32, dk.mac_key.begin());
+    return dk;
+}
+
+static std::vector<uint8_t> gui_xor_stream_crypt(const std::array<uint8_t, 32>& enc_key,
+                                                 const std::vector<uint8_t>& nonce,
+                                                 const std::vector<uint8_t>& input) {
+    std::vector<uint8_t> out(input.size());
+    uint32_t counter = 0;
+    size_t offset = 0;
+    std::vector<uint8_t> block_in;
+    block_in.reserve(32 + nonce.size() + 4);
+    while (offset < input.size()) {
+        block_in.clear();
+        block_in.insert(block_in.end(), enc_key.begin(), enc_key.end());
+        block_in.insert(block_in.end(), nonce.begin(), nonce.end());
+        block_in.push_back(static_cast<uint8_t>((counter >> 24) & 0xFF));
+        block_in.push_back(static_cast<uint8_t>((counter >> 16) & 0xFF));
+        block_in.push_back(static_cast<uint8_t>((counter >> 8) & 0xFF));
+        block_in.push_back(static_cast<uint8_t>(counter & 0xFF));
+        Digest32 ks = sha3_256(block_in);
+        size_t chunk = std::min<size_t>(32, input.size() - offset);
+        for (size_t i = 0; i < chunk; ++i) {
+            out[offset + i] = input[offset + i] ^ ks[i];
+        }
+        offset += chunk;
+        ++counter;
+    }
+    return out;
+}
+
+static Digest32 gui_compute_mac(const std::array<uint8_t, 32>& mac_key,
+                                const std::vector<uint8_t>& nonce,
+                                const std::vector<uint8_t>& ciphertext) {
+    std::vector<uint8_t> buf;
+    buf.reserve(32 + nonce.size() + ciphertext.size());
+    buf.insert(buf.end(), mac_key.begin(), mac_key.end());
+    buf.insert(buf.end(), nonce.begin(), nonce.end());
+    buf.insert(buf.end(), ciphertext.begin(), ciphertext.end());
+    return sha3_256(buf);
+}
+
+static std::string gui_read_wallet_raw(const std::string& path) {
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs) throw std::runtime_error("Cannot open wallet file: " + path);
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    std::string content = oss.str();
+    const std::string magic = "QPWALLET1\n";
+    if (content.rfind(magic, 0) == 0) {
+        content = content.substr(magic.size());
+    }
+    return content;
+}
+
+static bool gui_is_wallet_encrypted(const std::string& path) {
+    if (path.empty() || !fs::exists(path)) return false;
+    try {
+        std::string content = gui_read_wallet_raw(path);
+        if (content.empty()) return false;
+        JsonValue root = JsonValue::parse(content);
+        const auto& obj = root.as_object();
+        return obj.count("encrypted") && obj.at("encrypted").is_bool() && obj.at("encrypted").as_bool();
+    } catch (...) {
+        return false;
+    }
+}
+
+static std::vector<GuiWalletEntry> gui_load_wallet_public(const std::string& path) {
+    std::vector<GuiWalletEntry> entries;
+    if (!fs::exists(path)) return entries;
+    std::string content = gui_read_wallet_raw(path);
+    if (content.empty()) return entries;
+    JsonValue root = JsonValue::parse(content);
+    const auto& obj = root.as_object();
+    if (obj.count("addresses") && obj.at("addresses").is_array()) {
+        for (const auto& item : obj.at("addresses").as_array()) {
+            const auto& o = item.as_object();
+            entries.push_back({
+                o.at("label").as_string(),
+                o.at("address").as_string(),
+                o.at("pubkey").as_string(),
+                ""
+            });
+        }
+    }
+    return entries;
+}
+
+static std::vector<GuiWalletEntry> gui_decrypt_wallet(const std::string& path,
+                                                        const std::string& passphrase,
+                                                        std::string* out_verifier_hex = nullptr,
+                                                        std::string* out_salt_hex = nullptr) {
+    std::string content = gui_read_wallet_raw(path);
+    JsonValue root = JsonValue::parse(content);
+    const auto& obj = root.as_object();
+    std::vector<uint8_t> salt = hex_to_bytes(obj.at("salt").as_string());
+    std::vector<uint8_t> nonce = hex_to_bytes(obj.at("nonce").as_string());
+    std::vector<uint8_t> ct = hex_to_bytes(obj.at("ciphertext").as_string());
+    std::vector<uint8_t> expected_mac = hex_to_bytes(obj.at("mac").as_string());
+    GuiDerivedKeys dk = gui_derive_wallet_keys(passphrase, salt);
+    Digest32 actual_mac = gui_compute_mac(dk.mac_key, nonce, ct);
+    uint8_t diff = (expected_mac.size() == 32) ? 0 : 1;
+    if (expected_mac.size() == 32) {
+        for (size_t i = 0; i < 32; ++i) {
+            diff |= (actual_mac[i] ^ expected_mac[i]);
+        }
+    }
+    if (diff != 0) {
+        throw std::runtime_error("Incorrect wallet passphrase");
+    }
+    std::vector<uint8_t> pt = gui_xor_stream_crypt(dk.enc_key, nonce, ct);
+    std::string json_str(pt.begin(), pt.end());
+    JsonValue keys_val = JsonValue::parse(json_str);
+    std::vector<GuiWalletEntry> entries;
+    for (const auto& item : keys_val.as_array()) {
+        const auto& o = item.as_object();
+        entries.push_back({
+            o.at("label").as_string(),
+            o.at("address").as_string(),
+            o.at("pubkey").as_string(),
+            o.at("privkey").as_string()
+        });
+    }
+    if (out_verifier_hex) {
+        *out_verifier_hex = hash256_hex(dk.enc_key.data(), dk.enc_key.size());
+    }
+    if (out_salt_hex) {
+        *out_salt_hex = obj.at("salt").as_string();
+    }
+    return entries;
+}
+
+static void gui_save_wallet_encrypted(const std::string& path,
+                                      const std::vector<GuiWalletEntry>& entries,
+                                      const std::string& passphrase,
+                                      std::string* out_verifier_hex = nullptr,
+                                      std::string* out_salt_hex = nullptr,
+                                      bool as_dat = false) {
+    if (path.empty()) return;
+    fs::path p(path);
+    if (p.has_parent_path()) {
+        std::error_code ec;
+        fs::create_directories(p.parent_path(), ec);
+    }
+    bool write_dat = as_dat || (path.size() >= 4 && path.compare(path.size() - 4, 4, ".dat") == 0);
+    JsonArray keys_arr;
+    JsonArray pub_arr;
+    for (const auto& e : entries) {
+        JsonObject o;
+        o["address"] = JsonValue(e.address);
+        o["label"] = JsonValue(e.label);
+        o["privkey"] = JsonValue(e.privkey_hex);
+        o["pubkey"] = JsonValue(e.pubkey_hex);
+        keys_arr.emplace_back(std::move(o));
+
+        JsonObject po;
+        po["address"] = JsonValue(e.address);
+        po["label"] = JsonValue(e.label);
+        po["pubkey"] = JsonValue(e.pubkey_hex);
+        pub_arr.emplace_back(std::move(po));
+    }
+    std::string plain_json = JsonValue(std::move(keys_arr)).dump_canonical();
+    std::vector<uint8_t> pt(plain_json.begin(), plain_json.end());
+    std::vector<uint8_t> salt = gui_random_bytes(16);
+    std::vector<uint8_t> nonce = gui_random_bytes(16);
+    GuiDerivedKeys dk = gui_derive_wallet_keys(passphrase, salt);
+    std::vector<uint8_t> ct = gui_xor_stream_crypt(dk.enc_key, nonce, pt);
+    Digest32 mac = gui_compute_mac(dk.mac_key, nonce, ct);
+
+    JsonObject root;
+    root["addresses"] = JsonValue(std::move(pub_arr));
+    root["ciphertext"] = JsonValue(bytes_to_hex(ct));
+    root["encrypted"] = JsonValue(true);
+    root["kdf"] = JsonValue(std::string("QP-SHA3-512-100K"));
+    root["mac"] = JsonValue(bytes_to_hex(mac));
+    root["nonce"] = JsonValue(bytes_to_hex(nonce));
+    root["salt"] = JsonValue(bytes_to_hex(salt));
+    root["version"] = JsonValue(2);
+
+    std::string tmp = path + ".tmp";
+    {
+        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
+        if (!ofs) throw std::runtime_error("Cannot write wallet file: " + path);
+        if (write_dat) ofs << "QPWALLET1\n";
+        ofs << JsonValue(std::move(root)).dump_canonical() << "\n";
+    }
+    fs::rename(tmp, path);
+    if (out_verifier_hex) {
+        *out_verifier_hex = hash256_hex(dk.enc_key.data(), dk.enc_key.size());
+    }
+    if (out_salt_hex) {
+        *out_salt_hex = bytes_to_hex(salt);
+    }
+}
+
+struct PassphraseStrength {
+    int score = 0;
+    int level = 0;
+    QString label;
+    QString color_hex;
+};
+
+static PassphraseStrength eval_passphrase_strength(const QString& pass) {
+    if (pass.isEmpty()) {
+        return {5, 0, "Insecure (Empty passphrase - vulnerable to hacking)", "#dc2626"};
+    }
+    bool has_lower = false, has_upper = false, has_digit = false, has_sym = false;
+    for (QChar ch : pass) {
+        if (ch.isLower()) has_lower = true;
+        else if (ch.isUpper()) has_upper = true;
+        else if (ch.isDigit()) has_digit = true;
+        else has_sym = true;
+    }
+    int classes = (has_lower ? 1 : 0) + (has_upper ? 1 : 0) + (has_digit ? 1 : 0) + (has_sym ? 1 : 0);
+    int len = pass.size();
+    if (len < 8 || (classes <= 1 && len < 12)) {
+        int s = std::min(35, std::max(10, len * 3 + classes * 4));
+        return {s, 0, "Weak / Insecure (Vulnerable to hacking - use 12+ mixed chars)", "#dc2626"};
+    }
+    if ((len >= 12 && classes >= 3) || (len >= 16 && classes >= 2)) {
+        int s = std::min(100, 75 + (len - 12) * 2 + classes * 3);
+        return {s, 2, "Strong (High level of security)", "#16a34a"};
+    }
+    int s = std::min(70, 45 + (len - 8) * 3 + classes * 5);
+    return {s, 1, "Moderate (Add length and uppercase/digits/symbols)", "#ca8a04"};
 }
 
 static std::vector<GuiWalletEntry> gui_load_wallet(const std::string& path) {
@@ -394,6 +646,8 @@ private:
     QLabel* immature_lbl_ = nullptr;
     QLabel* total_lbl_ = nullptr;
     QLabel* nonce_lbl_ = nullptr;
+    QLabel* wallet_sec_lbl_ = nullptr;
+    QPushButton* lock_wallet_btn_ = nullptr;
     QTableWidget* recent_tx_table_ = nullptr;
 
     QComboBox* send_from_combo_ = nullptr;
@@ -449,18 +703,36 @@ private:
     std::unique_ptr<RpcServer> embedded_rpc_;
     std::vector<GuiWalletEntry> wallet_entries_;
     std::vector<JsonObject> recent_tx_cache_;
+    bool wallet_encrypted_ = false;
+    bool wallet_locked_ = false;
+    std::string active_passphrase_;
+    std::string wallet_verifier_hex_;
+    std::string wallet_salt_hex_;
 
     void save_all_wallets() {
         try {
+            if (wallet_encrypted_ && (wallet_locked_ || active_passphrase_.empty())) {
+                return;
+            }
             if (wallet_edit_) {
                 QString cur = wallet_edit_->text().trimmed();
                 if (!cur.isEmpty()) {
                     opt_wallet_path_ = cur;
-                    gui_save_wallet(cur.toStdString(), wallet_entries_);
+                    if (wallet_encrypted_) {
+                        gui_save_wallet_encrypted(cur.toStdString(), wallet_entries_, active_passphrase_,
+                                                  &wallet_verifier_hex_, &wallet_salt_hex_);
+                    } else {
+                        gui_save_wallet(cur.toStdString(), wallet_entries_);
+                    }
                 }
             }
             if (!opt_imported_dat_path_.isEmpty() && opt_imported_dat_path_ != opt_wallet_path_) {
-                gui_save_wallet(opt_imported_dat_path_.toStdString(), wallet_entries_, true);
+                if (wallet_encrypted_) {
+                    gui_save_wallet_encrypted(opt_imported_dat_path_.toStdString(), wallet_entries_,
+                                              active_passphrase_, nullptr, nullptr, true);
+                } else {
+                    gui_save_wallet(opt_imported_dat_path_.toStdString(), wallet_entries_, true);
+                }
             }
         } catch (...) {
         }
@@ -608,6 +880,8 @@ private:
         file_menu->addAction("&New Address...", this, [this]() { create_new_address(); });
         file_menu->addAction("&Import Private Key...", this, [this]() { import_private_key(); });
         file_menu->addAction("&Export Private Key...", this, [this]() { export_private_key(); });
+        file_menu->addAction("&Lock / Encrypt Wallet...", this, [this]() { toggle_wallet_lock(); });
+        file_menu->addAction("&Unlock Wallet...", this, [this]() { ensure_wallet_unlocked(); });
         file_menu->addSeparator();
         file_menu->addAction("Import &wallet.dat...", this, [this]() { import_wallet_dat(); });
         file_menu->addAction("Export wallet.&dat...", this, [this]() { export_wallet_dat(); });
@@ -902,7 +1176,193 @@ private:
         }
     }
 
+    void update_security_ui() {
+        if (wallet_sec_lbl_) {
+            if (!wallet_encrypted_) {
+                wallet_sec_lbl_->setText("Unencrypted (Insecure - No Passphrase)");
+                wallet_sec_lbl_->setStyleSheet("color: #dc2626; font-weight: 600;");
+            } else if (wallet_locked_) {
+                wallet_sec_lbl_->setText("Encrypted & Locked");
+                wallet_sec_lbl_->setStyleSheet("color: #16a34a; font-weight: 600;");
+            } else {
+                wallet_sec_lbl_->setText("Encrypted (Unlocked)");
+                wallet_sec_lbl_->setStyleSheet("color: #0284c7; font-weight: 600;");
+            }
+        }
+        if (lock_wallet_btn_) {
+            if (!wallet_encrypted_) {
+                lock_wallet_btn_->setText("Encrypt & Lock");
+            } else if (wallet_locked_) {
+                lock_wallet_btn_->setText("Unlock Wallet");
+            } else {
+                lock_wallet_btn_->setText("Lock Wallet");
+            }
+        }
+    }
+
+    bool ensure_wallet_unlocked() {
+        if (!wallet_encrypted_ || !wallet_locked_) return true;
+        bool ok = false;
+        QString pass = QInputDialog::getText(
+            this,
+            "Unlock Wallet",
+            "Enter wallet passphrase to unlock:",
+            QLineEdit::Password,
+            "",
+            &ok);
+        if (!ok || pass.isEmpty()) return false;
+        try {
+            std::string wpath = wallet_edit_ ? wallet_edit_->text().trimmed().toStdString() : opt_wallet_path_.toStdString();
+            std::string ver, slt;
+            auto decrypted = gui_decrypt_wallet(wpath, pass.toStdString(), &ver, &slt);
+            wallet_entries_ = std::move(decrypted);
+            active_passphrase_ = pass.toStdString();
+            wallet_verifier_hex_ = ver;
+            wallet_salt_hex_ = slt;
+            wallet_locked_ = false;
+            update_security_ui();
+            return true;
+        } catch (const std::exception& e) {
+            QMessageBox::critical(this, "Unlock Failed", e.what());
+            return false;
+        }
+    }
+
+    bool verify_wallet_passphrase(const std::string& pass, std::vector<GuiWalletEntry>* out_decrypted = nullptr) const {
+        std::string wpath = wallet_edit_ ? wallet_edit_->text().trimmed().toStdString() : opt_wallet_path_.toStdString();
+        if (wallet_locked_ || out_decrypted != nullptr) {
+            auto dec = gui_decrypt_wallet(wpath, pass);
+            if (out_decrypted) *out_decrypted = std::move(dec);
+            return true;
+        }
+        if (wallet_salt_hex_.empty() || wallet_verifier_hex_.empty()) {
+            gui_decrypt_wallet(wpath, pass);
+            return true;
+        }
+        GuiDerivedKeys dk = gui_derive_wallet_keys(pass, hex_to_bytes(wallet_salt_hex_));
+        return hash256_hex(dk.enc_key.data(), dk.enc_key.size()) == wallet_verifier_hex_;
+    }
+
+    void lock_or_encrypt_wallet_dialog() {
+        if (wallet_encrypted_ && !wallet_locked_) {
+            save_all_wallets();
+            for (auto& e : wallet_entries_) {
+                e.privkey_hex.clear();
+            }
+            active_passphrase_.clear();
+            wallet_locked_ = true;
+            update_security_ui();
+            QMessageBox::information(this, "Wallet Locked", "Wallet keys have been locked in memory and encrypted on disk.");
+            return;
+        }
+        if (wallet_encrypted_ && wallet_locked_) {
+            ensure_wallet_unlocked();
+            return;
+        }
+
+        QDialog dlg(this);
+        dlg.setWindowTitle("Encrypt & Lock Wallet with Passphrase");
+        dlg.resize(460, 260);
+        auto* lay = new QVBoxLayout(&dlg);
+        auto* info_lbl = new QLabel("Set a strong passphrase to encrypt your wallet private keys on disk.\nYou will need this passphrase to unlock the wallet or export any private key.");
+        info_lbl->setWordWrap(true);
+        lay->addWidget(info_lbl);
+
+        auto* form = new QFormLayout();
+        auto* pass1 = new QLineEdit();
+        pass1->setEchoMode(QLineEdit::Password);
+        pass1->setPlaceholderText("Enter passphrase");
+        auto* pass2 = new QLineEdit();
+        pass2->setEchoMode(QLineEdit::Password);
+        pass2->setPlaceholderText("Confirm passphrase");
+        auto* show_chk = new QCheckBox("Show passphrase");
+
+        auto* meter = new QProgressBar();
+        meter->setRange(0, 100);
+        meter->setValue(5);
+        meter->setTextVisible(false);
+        meter->setFixedHeight(12);
+        auto* strength_lbl = new QLabel("Insecure (Empty passphrase - vulnerable to hacking)");
+        strength_lbl->setWordWrap(true);
+
+        form->addRow("Passphrase:", pass1);
+        form->addRow("Confirm:", pass2);
+        form->addRow("", show_chk);
+        form->addRow("Security Meter:", meter);
+        form->addRow("Strength:", strength_lbl);
+        lay->addLayout(form);
+
+        auto update_meter = [pass1, meter, strength_lbl]() {
+            PassphraseStrength st = eval_passphrase_strength(pass1->text());
+            meter->setValue(st.score);
+            meter->setStyleSheet(QString("QProgressBar { border: 1px solid #64748b; border-radius: 3px; background-color: #1e293b; } QProgressBar::chunk { background-color: %1; border-radius: 2px; }").arg(st.color_hex));
+            strength_lbl->setText(st.label);
+            strength_lbl->setStyleSheet(QString("color: %1; font-weight: 600;").arg(st.color_hex));
+        };
+        update_meter();
+
+        connect(pass1, &QLineEdit::textChanged, &dlg, [update_meter](const QString&) { update_meter(); });
+        connect(show_chk, &QCheckBox::toggled, &dlg, [pass1, pass2](bool checked) {
+            auto mode = checked ? QLineEdit::Normal : QLineEdit::Password;
+            pass1->setEchoMode(mode);
+            pass2->setEchoMode(mode);
+        });
+
+        auto* btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+        lay->addWidget(btns);
+        connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+        connect(btns, &QDialogButtonBox::accepted, &dlg, [&]() {
+            if (pass1->text().isEmpty()) {
+                QMessageBox::warning(&dlg, "Invalid Passphrase", "Passphrase cannot be empty.");
+                return;
+            }
+            if (pass1->text() != pass2->text()) {
+                QMessageBox::warning(&dlg, "Mismatch", "Passphrases do not match.");
+                return;
+            }
+            PassphraseStrength st = eval_passphrase_strength(pass1->text());
+            if (st.level == 0) {
+                auto ans = QMessageBox::warning(
+                    &dlg,
+                    "Weak Passphrase",
+                    "This passphrase is Weak / Insecure and vulnerable to hacking.\nDo you still want to use it?",
+                    QMessageBox::Yes | QMessageBox::No,
+                    QMessageBox::No);
+                if (ans != QMessageBox::Yes) return;
+            }
+            dlg.accept();
+        });
+
+        if (dlg.exec() != QDialog::Accepted) return;
+
+        try {
+            wallet_encrypted_ = true;
+            active_passphrase_ = pass1->text().toStdString();
+            wallet_locked_ = false;
+            save_all_wallets();
+            for (auto& e : wallet_entries_) {
+                e.privkey_hex.clear();
+            }
+            active_passphrase_.clear();
+            wallet_locked_ = true;
+            update_security_ui();
+            QMessageBox::information(this, "Wallet Encrypted & Locked",
+                                     "Your wallet is now encrypted with your passphrase and locked.");
+        } catch (const std::exception& e) {
+            wallet_encrypted_ = false;
+            wallet_locked_ = false;
+            active_passphrase_.clear();
+            update_security_ui();
+            QMessageBox::critical(this, "Encryption Error", e.what());
+        }
+    }
+
+    void toggle_wallet_lock() {
+        lock_or_encrypt_wallet_dialog();
+    }
+
     void create_new_address() {
+        if (!ensure_wallet_unlocked()) return;
         bool ok = false;
         QString lbl = QInputDialog::getText(this, "New Address", "Label (optional):", QLineEdit::Normal, "", &ok);
         if (!ok) return;
@@ -922,6 +1382,7 @@ private:
     }
 
     void import_private_key() {
+        if (!ensure_wallet_unlocked()) return;
         bool ok = false;
         QString priv_hex = QInputDialog::getText(this, "Import Private Key", "32-byte Private Key (64 hex chars):", QLineEdit::Normal, "", &ok);
         if (!ok || priv_hex.trimmed().isEmpty()) return;
@@ -956,6 +1417,42 @@ private:
             QMessageBox::warning(this, "Export Key", "No active address selected in wallet.");
             return;
         }
+        std::string pub_hex = e->pubkey_hex;
+        std::string priv_hex = e->privkey_hex;
+        if (wallet_encrypted_) {
+            bool ok = false;
+            QString pass = QInputDialog::getText(
+                this,
+                "Passphrase Required",
+                "Wallet is encrypted. Enter your passphrase to export private key:",
+                QLineEdit::Password,
+                "",
+                &ok);
+            if (!ok || pass.isEmpty()) return;
+            try {
+                std::vector<GuiWalletEntry> dec;
+                if (!verify_wallet_passphrase(pass.toStdString(), &dec)) {
+                    QMessageBox::critical(this, "Authentication Failed", "Incorrect wallet passphrase.");
+                    return;
+                }
+                bool found = false;
+                for (const auto& item : dec) {
+                    if (item.address == addr) {
+                        pub_hex = item.pubkey_hex;
+                        priv_hex = item.privkey_hex;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found || priv_hex.empty()) {
+                    QMessageBox::warning(this, "Export Key", "Private key not found for selected address.");
+                    return;
+                }
+            } catch (const std::exception& ex) {
+                QMessageBox::critical(this, "Authentication Failed", ex.what());
+                return;
+            }
+        }
         auto reply = QMessageBox::warning(
             this,
             "Security Warning",
@@ -963,10 +1460,39 @@ private:
             QMessageBox::Yes | QMessageBox::No,
             QMessageBox::No);
         if (reply != QMessageBox::Yes) return;
-        QMessageBox::information(
-            this,
-            "Export Private Key",
-            QString::fromStdString("Address:\n" + e->address + "\n\nPublic Key:\n" + e->pubkey_hex + "\n\nPrivate Key:\n" + e->privkey_hex));
+
+        QDialog dlg(this);
+        dlg.setWindowTitle("Export / Dump Keys");
+        dlg.resize(620, 260);
+        auto* lay = new QVBoxLayout(&dlg);
+        auto* form = new QFormLayout();
+
+        auto* addr_ed = new QLineEdit(QString::fromStdString(addr));
+        addr_ed->setReadOnly(true);
+        auto* pub_ed = new QLineEdit(QString::fromStdString(pub_hex));
+        pub_ed->setReadOnly(true);
+        auto* priv_ed = new QLineEdit(QString::fromStdString(priv_hex));
+        priv_ed->setReadOnly(true);
+
+        auto make_row = [&](const QString& label, QLineEdit* ed) {
+            auto* row = new QHBoxLayout();
+            auto* cp = new QPushButton("Copy");
+            row->addWidget(ed, 1);
+            row->addWidget(cp);
+            connect(cp, &QPushButton::clicked, &dlg, [ed]() {
+                QApplication::clipboard()->setText(ed->text());
+            });
+            form->addRow(label, row);
+        };
+        make_row("QKH Address:", addr_ed);
+        make_row("Compressed Public Key:", pub_ed);
+        make_row("Private Key (Hex):", priv_ed);
+        lay->addLayout(form);
+
+        auto* close_btns = new QDialogButtonBox(QDialogButtonBox::Close);
+        connect(close_btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+        lay->addWidget(close_btns);
+        dlg.exec();
     }
 
     void import_wallet_dat() {
@@ -1006,11 +1532,29 @@ private:
     }
 
     void reload_wallet_combos() {
+        std::string wpath = wallet_edit_->text().toStdString();
         try {
-            wallet_entries_ = gui_load_wallet(wallet_edit_->text().toStdString());
+            if (gui_is_wallet_encrypted(wpath)) {
+                wallet_encrypted_ = true;
+                if (wallet_locked_ || active_passphrase_.empty()) {
+                    wallet_locked_ = true;
+                    wallet_entries_ = gui_load_wallet_public(wpath);
+                } else {
+                    wallet_entries_ = gui_decrypt_wallet(wpath, active_passphrase_, &wallet_verifier_hex_, &wallet_salt_hex_);
+                    wallet_locked_ = false;
+                }
+            } else {
+                wallet_encrypted_ = false;
+                wallet_locked_ = false;
+                active_passphrase_.clear();
+                wallet_verifier_hex_.clear();
+                wallet_salt_hex_.clear();
+                wallet_entries_ = gui_load_wallet(wpath);
+            }
         } catch (...) {
             wallet_entries_.clear();
         }
+        update_security_ui();
         auto populate = [&](QComboBox* cb) {
             QString prev = cb->currentData().toString();
             cb->clear();
@@ -1064,10 +1608,14 @@ private:
         active_addr_combo_ = new QComboBox();
         auto* new_addr_btn = new QPushButton("New Address");
         auto* copy_addr_btn = new QPushButton("Copy Address");
+        auto* export_key_btn = new QPushButton("Export / Dump Key");
+        lock_wallet_btn_ = new QPushButton("Encrypt & Lock");
         addr_row->addWidget(new QLabel("Active Address:"));
         addr_row->addWidget(active_addr_combo_, 1);
         addr_row->addWidget(new_addr_btn);
         addr_row->addWidget(copy_addr_btn);
+        addr_row->addWidget(export_key_btn);
+        addr_row->addWidget(lock_wallet_btn_);
         lay->addLayout(addr_row);
 
         auto* bal_box = new QGroupBox("Balances");
@@ -1076,10 +1624,12 @@ private:
         immature_lbl_ = new QLabel("0.00000000 QP");
         total_lbl_ = new QLabel("0.00000000 QP");
         nonce_lbl_ = new QLabel("0");
+        wallet_sec_lbl_ = new QLabel("Unencrypted (Insecure - No Passphrase)");
         bal_form->addRow("Spendable:", spendable_lbl_);
         bal_form->addRow("Immature (Mining):", immature_lbl_);
         bal_form->addRow("Wallet Total:", total_lbl_);
         bal_form->addRow("Account Nonce:", nonce_lbl_);
+        bal_form->addRow("Wallet Security:", wallet_sec_lbl_);
         lay->addWidget(bal_box);
 
         recent_tx_table_ = new QTableWidget(0, 6);
@@ -1101,6 +1651,9 @@ private:
             QString a = active_addr_combo_->currentData().toString();
             if (!a.isEmpty()) QApplication::clipboard()->setText(a);
         });
+        connect(export_key_btn, &QPushButton::clicked, this, [this]() { export_private_key(); });
+        connect(lock_wallet_btn_, &QPushButton::clicked, this, [this]() { toggle_wallet_lock(); });
+        update_security_ui();
 
         tabs_->addTab(page, "Overview");
     }
@@ -1359,6 +1912,7 @@ private:
 
         connect(send_btn, &QPushButton::clicked, this, [this]() {
             try {
+                if (!ensure_wallet_unlocked()) return;
                 std::string from_addr = send_from_combo_->currentData().toString().toStdString();
                 const GuiWalletEntry* e = find_wallet_entry(from_addr);
                 if (!e) throw std::runtime_error("Select a sender address in your wallet");
@@ -1517,6 +2071,10 @@ private:
         };
 
         auto auto_generate_barcode = [this, clear_barcode_preview]() {
+            if (wallet_locked_) {
+                clear_barcode_preview();
+                return;
+            }
             std::string from_addr = qr_from_combo_->currentData().toString().toStdString();
             const GuiWalletEntry* e = find_wallet_entry(from_addr);
             std::string to_addr = qr_to_edit_->text().trimmed().toStdString();
@@ -1635,6 +2193,7 @@ private:
 
         connect(accept_btn, &QPushButton::clicked, this, [this]() {
             try {
+                if (!ensure_wallet_unlocked()) return;
                 std::string rec_addr = qr_accept_combo_->currentData().toString().toStdString();
                 const GuiWalletEntry* rec = find_wallet_entry(rec_addr);
                 if (!rec) throw std::runtime_error("Select Recipient's address in your wallet");
