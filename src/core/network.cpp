@@ -62,4 +62,38 @@ Block build_testnet_genesis_block() {
     return g;
 }
 
+const std::vector<ProtocolUpgrade>& network_upgrades(const std::string& version_tag) {
+    static const std::vector<ProtocolUpgrade> kTestnetUpgrades = {
+        {1, 0, "QKH-TLV-3S Genesis"},
+        {2, 1800, "QPQR1-TLV & Ed25519-QP"}
+    };
+    static const std::vector<ProtocolUpgrade> kDefaultUpgrades = {
+        {1, 0, "QKH-TLV-3S Genesis"}
+    };
+    if (version_tag == "01") {
+        return kTestnetUpgrades;
+    }
+    return kDefaultUpgrades;
+}
+
+ProtocolUpgrade active_protocol_at(const std::string& version_tag, uint64_t height) {
+    const auto& upgrades = network_upgrades(version_tag);
+    ProtocolUpgrade active = upgrades.front();
+    for (const auto& u : upgrades) {
+        if (height >= u.activation_height && u.version >= active.version) {
+            active = u;
+        }
+    }
+    return active;
+}
+
+bool is_protocol_active(const std::string& version_tag, uint64_t height, uint32_t version) {
+    for (const auto& u : network_upgrades(version_tag)) {
+        if (u.version == version) {
+            return height >= u.activation_height;
+        }
+    }
+    return false;
+}
+
 }

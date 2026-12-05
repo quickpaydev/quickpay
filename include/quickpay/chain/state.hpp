@@ -83,6 +83,8 @@ public:
 
     void add_checkpoint(uint64_t height, const std::string& block_hash);
     const std::map<uint64_t, std::string>& checkpoints() const { return checkpoints_; }
+    ProtocolUpgrade active_protocol_upgrade() const;
+    uint32_t active_protocol_version() const;
 
 private:
     struct BlockEntry {

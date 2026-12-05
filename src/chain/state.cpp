@@ -140,6 +140,15 @@ void QuickPayChain::add_checkpoint(uint64_t height, const std::string& block_has
     checkpoints_[height] = block_hash;
 }
 
+ProtocolUpgrade QuickPayChain::active_protocol_upgrade() const {
+    uint64_t h = blocks_.empty() ? 0 : blocks_.back().header.index;
+    return active_protocol_at(network_version_, h);
+}
+
+uint32_t QuickPayChain::active_protocol_version() const {
+    return active_protocol_upgrade().version;
+}
+
 std::string QuickPayChain::expected_difficulty_prefix(const std::string& parent_hash) const {
     if (blocks_.empty()) {
         return net_params_.default_diff;

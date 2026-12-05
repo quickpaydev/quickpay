@@ -412,6 +412,13 @@ static void test_security_penetration_remediations() {
         "02", "0", 1, genesis.header.block_hash, t_now + 600,
         alice, Decimal::parse("100.00000000"), "0", {});
     assert(!chain.submit_wire_block(far_future.serialize_wire()).valid);
+
+    assert(active_protocol_at("01", 0).version == 1);
+    assert(active_protocol_at("01", 1799).version == 1);
+    assert(!is_protocol_active("01", 1799, 2));
+    assert(active_protocol_at("01", 1800).version == 2);
+    assert(std::string(active_protocol_at("01", 1800).name) == "QPQR1-TLV & Ed25519-QP");
+    assert(is_protocol_active("01", 1800, 2));
 }
 
 int main() {

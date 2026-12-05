@@ -265,6 +265,9 @@ JsonValue RpcServer::handle_request(const JsonValue& req) {
         res["startup_time"] = JsonValue(st.startup_time);
         res["syncing"] = JsonValue(node_.is_syncing());
         res["tip_hash"] = JsonValue(st.tip_hash);
+        ProtocolUpgrade proto = active_protocol_at(st.version_tag, st.height > 0 ? (st.height - 1) : 0);
+        res["protocol_version"] = JsonValue(static_cast<uint64_t>(proto.version));
+        res["protocol_name"] = JsonValue(std::string(proto.name));
         res["version_tag"] = JsonValue(st.version_tag);
         return make_rpc_ok(id, JsonValue(std::move(res)));
     }

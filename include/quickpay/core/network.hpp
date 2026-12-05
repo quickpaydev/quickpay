@@ -41,6 +41,16 @@ NetworkParams get_network_params(NetworkType type);
 NetworkParams parse_network_name(const std::string& name);
 bool is_valid_network_version_tag(const std::string& tag);
 
+struct ProtocolUpgrade {
+    uint32_t version = 1;
+    uint64_t activation_height = 0;
+    const char* name = "";
+};
+
+const std::vector<ProtocolUpgrade>& network_upgrades(const std::string& version_tag);
+ProtocolUpgrade active_protocol_at(const std::string& version_tag, uint64_t height);
+bool is_protocol_active(const std::string& version_tag, uint64_t height, uint32_t version);
+
 Block build_testnet_genesis_block();
 
 Decimal compute_block_reward(uint64_t height,
