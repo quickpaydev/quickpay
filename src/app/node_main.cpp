@@ -102,6 +102,7 @@ int main(int argc, char* argv[]) {
 
     if (!no_dns_seed && cfg.seed_peers.empty() && cfg.network == NetworkType::Testnet) {
         cfg.seed_peers.emplace_back("s4.natbox.io", static_cast<uint16_t>(11151));
+        cfg.seed_peers.emplace_back("s4.natbox.io", static_cast<uint16_t>(11751));
     }
 
     cfg.on_log = [](const std::string& line) {

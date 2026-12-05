@@ -563,6 +563,7 @@ private:
             cfg.enable_rpc = opt_enable_rpc_;
             if (opt_auto_discover_ && np.type == NetworkType::Testnet) {
                 cfg.seed_peers.emplace_back("s4.natbox.io", static_cast<uint16_t>(11151));
+                cfg.seed_peers.emplace_back("s4.natbox.io", static_cast<uint16_t>(11751));
             }
             embedded_node_ = std::make_unique<QuickPayNode>(cfg);
             embedded_node_->start();
