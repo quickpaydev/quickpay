@@ -20,6 +20,7 @@ QuickPayChain::QuickPayChain(std::string network_version,
       scheme_(scheme) {
     if (network_version_ == "01") {
         checkpoints_[0] = TESTNET_GENESIS_HASH;
+        checkpoints_[1000] = "00000010340041f6c34f90c545e20325d1c2309276ba8e01db8ca5916d950f1f";
     }
 }
 
