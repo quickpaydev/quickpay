@@ -892,8 +892,7 @@ private:
 
     void setup_menus() {
         QMenu* file_menu = menuBar()->addMenu("&File");
-        file_menu->addAction("&New Address...", this, [this]() { create_new_address(false); });
-        file_menu->addAction("New &Quantum Address (PQ)...", this, [this]() { create_new_address(true); });
+        file_menu->addAction("&New Address...", this, [this]() { create_new_address(); });
         file_menu->addAction("&Import Private Key...", this, [this]() { import_private_key(); });
         file_menu->addAction("&Export Private Key...", this, [this]() { export_private_key(); });
         file_menu->addAction("&Lock / Encrypt Wallet...", this, [this]() { toggle_wallet_lock(); });
@@ -1377,20 +1376,20 @@ private:
         lock_or_encrypt_wallet_dialog();
     }
 
-    void create_new_address(bool quantum_pq = false) {
+    void create_new_address() {
         if (!ensure_wallet_unlocked()) return;
         bool ok = false;
         QString lbl = QInputDialog::getText(
             this,
-            quantum_pq ? "New Quantum-Resistant Address (0x03)" : "New Address",
+            "New Address (Quantum-Resistant 0x03)",
             "Label (optional):",
             QLineEdit::Normal,
-            quantum_pq ? "PQ-Wallet" : "",
+            "",
             &ok);
         if (!ok) return;
         try {
             auto priv = gui_random_privkey();
-            auto pub = quantum_pq ? derive_pq_public_key(priv) : gui_derive_pubkey(priv);
+            auto pub = derive_pq_public_key(priv);
             std::string addr = derive_qkh_address(pub);
             wallet_entries_.push_back({lbl.trimmed().toStdString(), addr, bytes_to_hex(pub), bytes_to_hex(priv)});
             save_all_wallets();
@@ -1639,14 +1638,12 @@ private:
         auto* addr_row = new QHBoxLayout();
         active_addr_combo_ = new QComboBox();
         auto* new_addr_btn = new QPushButton("New Address");
-        auto* new_pq_btn = new QPushButton("New Quantum Addr");
         auto* copy_addr_btn = new QPushButton("Copy Address");
         auto* export_key_btn = new QPushButton("Export / Dump Key");
         lock_wallet_btn_ = new QPushButton("Encrypt & Lock");
         addr_row->addWidget(new QLabel("Active Address:"));
         addr_row->addWidget(active_addr_combo_, 1);
         addr_row->addWidget(new_addr_btn);
-        addr_row->addWidget(new_pq_btn);
         addr_row->addWidget(copy_addr_btn);
         addr_row->addWidget(export_key_btn);
         addr_row->addWidget(lock_wallet_btn_);
@@ -1680,8 +1677,7 @@ private:
         });
 
         connect(active_addr_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { refresh_all(); });
-        connect(new_addr_btn, &QPushButton::clicked, this, [this]() { create_new_address(false); });
-        connect(new_pq_btn, &QPushButton::clicked, this, [this]() { create_new_address(true); });
+        connect(new_addr_btn, &QPushButton::clicked, this, [this]() { create_new_address(); });
         connect(copy_addr_btn, &QPushButton::clicked, this, [this]() {
             QString a = active_addr_combo_->currentData().toString();
             if (!a.isEmpty()) QApplication::clipboard()->setText(a);
