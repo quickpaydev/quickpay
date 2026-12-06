@@ -543,6 +543,18 @@ static void test_quantum_resistant_pq_sha3() {
     pq_qr.script = P2PTxQKH::QR_MUTUAL_SCRIPT;
     pq_qr.pubkey = pk_pq_hex;
     pq_qr.sign(sk_pq);
+    std::string pq_qr_barcode = pq_qr.to_qr_barcode_string();
+    assert(pq_qr_barcode.rfind("QPQR-R:B", 0) == 0);
+    QrMatrix pq_qr_mat = encode_qr_byte_mode(pq_qr_barcode);
+    assert(pq_qr_mat.size == 177);
+    std::string pq_bmp = (std::filesystem::temp_directory_path() / "quickpay_pq_qr_test.bmp").string();
+    save_qr_bmp(pq_qr_mat, pq_bmp, 4, 4);
+    std::string pq_qr_decoded = decode_qr_from_bmp(pq_bmp);
+    std::filesystem::remove(pq_bmp);
+    P2PTxQKH pq_qr_from_bmp = P2PTxQKH::from_qr_payload(pq_qr_decoded);
+    assert(pq_qr_from_bmp.from == pq_addr);
+    assert(pq_qr_from_bmp.sig == pq_qr.sig);
+
     pq_qr.counter_sign_recipient(sk_bob, bytes_to_hex(pk_bob));
     assert(pq_qr.verify_signature());
     std::string pq_qr_payload = pq_qr.to_qr_payload();

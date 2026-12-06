@@ -52,6 +52,84 @@ std::string P2PTxQKH::tx_id() const {
     return hash256_hex(canonical_json());
 }
 
+namespace {
+
+const char* kBase45Alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
+
+int base45_index(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'Z') return 10 + (c - 'A');
+    switch (c) {
+        case ' ': return 36;
+        case '$': return 37;
+        case '%': return 38;
+        case '*': return 39;
+        case '+': return 40;
+        case '-': return 41;
+        case '.': return 42;
+        case '/': return 43;
+        case ':': return 44;
+        default: return -1;
+    }
+}
+
+std::string base45_encode(const std::vector<uint8_t>& data) {
+    std::string out;
+    out.reserve((data.size() / 2) * 3 + 2);
+    for (size_t i = 0; i < data.size(); i += 2) {
+        if (i + 1 < data.size()) {
+            uint32_t v = (static_cast<uint32_t>(data[i]) << 8) | static_cast<uint32_t>(data[i + 1]);
+            uint32_t c = v % 45;
+            v /= 45;
+            uint32_t d = v % 45;
+            uint32_t e = v / 45;
+            out.push_back(kBase45Alphabet[c]);
+            out.push_back(kBase45Alphabet[d]);
+            out.push_back(kBase45Alphabet[e]);
+        } else {
+            uint32_t v = static_cast<uint32_t>(data[i]);
+            uint32_t c = v % 45;
+            uint32_t d = v / 45;
+            out.push_back(kBase45Alphabet[c]);
+            out.push_back(kBase45Alphabet[d]);
+        }
+    }
+    return out;
+}
+
+std::vector<uint8_t> base45_decode(const std::string& s) {
+    std::vector<uint8_t> out;
+    out.reserve((s.size() / 3) * 2 + 1);
+    size_t i = 0;
+    while (i < s.size()) {
+        size_t rem = s.size() - i;
+        if (rem >= 3) {
+            int c = base45_index(s[i]);
+            int d = base45_index(s[i + 1]);
+            int e = base45_index(s[i + 2]);
+            if (c < 0 || d < 0 || e < 0) throw std::invalid_argument("Invalid Base45 character");
+            uint32_t v = static_cast<uint32_t>(c) + 45U * static_cast<uint32_t>(d) + 2025U * static_cast<uint32_t>(e);
+            if (v > 65535U) throw std::invalid_argument("Base45 value overflow");
+            out.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+            out.push_back(static_cast<uint8_t>(v & 0xFF));
+            i += 3;
+        } else if (rem == 2) {
+            int c = base45_index(s[i]);
+            int d = base45_index(s[i + 1]);
+            if (c < 0 || d < 0) throw std::invalid_argument("Invalid Base45 character");
+            uint32_t v = static_cast<uint32_t>(c) + 45U * static_cast<uint32_t>(d);
+            if (v > 255U) throw std::invalid_argument("Base45 byte overflow");
+            out.push_back(static_cast<uint8_t>(v));
+            i += 2;
+        } else {
+            throw std::invalid_argument("Invalid Base45 length");
+        }
+    }
+    return out;
+}
+
+} // namespace
+
 std::string P2PTxQKH::to_qr_payload() const {
     const bool use_pq_qr = is_pq_pubkey_hex(pubkey) || sig.size() > 999 || pubkey.size() > 999 ||
                            from.size() > 999 || to.size() > 999 || script.size() > 999;
@@ -87,7 +165,103 @@ std::string P2PTxQKH::to_qr_payload() const {
     return std::string(use_pq_qr ? "QPQR-R:" : "QPQR1:") + body;
 }
 
+std::string P2PTxQKH::to_qr_barcode_string() const {
+    const bool use_pq_qr = is_pq_pubkey_hex(pubkey) || sig.size() > 999 || pubkey.size() > 999 ||
+                           from.size() > 999 || to.size() > 999 || script.size() > 999;
+    if (!use_pq_qr) {
+        return to_qr_payload();
+    }
+    std::vector<uint8_t> buf;
+    auto push_str = [&](const std::string& s) {
+        if (s.size() > 255) throw std::invalid_argument("Field exceeds compact QR limit");
+        buf.push_back(static_cast<uint8_t>(s.size()));
+        buf.insert(buf.end(), s.begin(), s.end());
+    };
+    auto push_bytes1 = [&](const std::vector<uint8_t>& b) {
+        if (b.size() > 255) throw std::invalid_argument("Bytes field exceeds compact QR limit");
+        buf.push_back(static_cast<uint8_t>(b.size()));
+        buf.insert(buf.end(), b.begin(), b.end());
+    };
+    buf.push_back(0x01);
+    push_str(from);
+    push_str(to);
+    push_str(amount.to_string());
+    push_str(fee.to_string());
+    for (int i = 0; i < 8; ++i) {
+        buf.push_back(static_cast<uint8_t>((nonce >> (8 * i)) & 0xFF));
+    }
+    push_bytes1(hex_to_bytes(script));
+    push_bytes1(hex_to_bytes(pubkey));
+    std::vector<uint8_t> sig_bytes = hex_to_bytes(sig);
+    if (sig_bytes.size() > 65535) throw std::invalid_argument("Signature exceeds compact QR limit");
+    buf.push_back(static_cast<uint8_t>(sig_bytes.size() & 0xFF));
+    buf.push_back(static_cast<uint8_t>((sig_bytes.size() >> 8) & 0xFF));
+    buf.insert(buf.end(), sig_bytes.begin(), sig_bytes.end());
+    Digest32 h = hash256(buf);
+    buf.insert(buf.end(), h.begin(), h.begin() + 4);
+    return std::string("QPQR-R:B") + base45_encode(buf);
+}
+
 P2PTxQKH P2PTxQKH::from_qr_payload(const std::string& qr_payload) {
+    const std::string prefix_pq_bin = "QPQR-R:B";
+    if (qr_payload.size() > prefix_pq_bin.size() &&
+        qr_payload.compare(0, prefix_pq_bin.size(), prefix_pq_bin) == 0) {
+        std::vector<uint8_t> raw = base45_decode(qr_payload.substr(prefix_pq_bin.size()));
+        if (raw.size() < 16 || raw[0] != 0x01) {
+            throw std::invalid_argument("Invalid compact QPQR-R binary payload");
+        }
+        Digest32 expected = hash256(raw.data(), raw.size() - 4);
+        for (size_t i = 0; i < 4; ++i) {
+            if (raw[raw.size() - 4 + i] != expected[i]) {
+                throw std::invalid_argument("Compact QPQR-R checksum mismatch");
+            }
+        }
+        size_t pos = 1;
+        size_t end = raw.size() - 4;
+        auto read_str = [&]() -> std::string {
+            if (pos >= end) throw std::invalid_argument("Truncated compact QPQR-R");
+            size_t n = raw[pos++];
+            if (pos + n > end) throw std::invalid_argument("Truncated compact QPQR-R field");
+            std::string s(reinterpret_cast<const char*>(raw.data() + pos), n);
+            pos += n;
+            return s;
+        };
+        auto read_bytes1 = [&]() -> std::vector<uint8_t> {
+            if (pos >= end) throw std::invalid_argument("Truncated compact QPQR-R");
+            size_t n = raw[pos++];
+            if (pos + n > end) throw std::invalid_argument("Truncated compact QPQR-R bytes");
+            std::vector<uint8_t> b(raw.begin() + static_cast<ptrdiff_t>(pos),
+                                   raw.begin() + static_cast<ptrdiff_t>(pos + n));
+            pos += n;
+            return b;
+        };
+        P2PTxQKH tx;
+        tx.from = read_str();
+        tx.to = read_str();
+        std::string amt_s = read_str();
+        std::string fee_s = read_str();
+        if (!Decimal::is_strict_fixed8(amt_s) || !Decimal::is_strict_fixed8(fee_s)) {
+            throw std::invalid_argument("Transaction amount and fee must be strict 8-decimal strings");
+        }
+        tx.amount = Decimal::parse(amt_s);
+        tx.fee = Decimal::parse(fee_s);
+        if (pos + 8 > end) throw std::invalid_argument("Truncated compact QPQR-R nonce");
+        tx.nonce = 0;
+        for (int i = 0; i < 8; ++i) {
+            tx.nonce |= (static_cast<uint64_t>(raw[pos++]) << (8 * i));
+        }
+        tx.script = bytes_to_hex(read_bytes1());
+        tx.pubkey = bytes_to_hex(read_bytes1());
+        if (pos + 2 > end) throw std::invalid_argument("Truncated compact QPQR-R sig length");
+        size_t sig_len = static_cast<size_t>(raw[pos]) | (static_cast<size_t>(raw[pos + 1]) << 8);
+        pos += 2;
+        if (pos + sig_len != end) throw std::invalid_argument("Compact QPQR-R sig length mismatch");
+        std::vector<uint8_t> sig_b(raw.begin() + static_cast<ptrdiff_t>(pos),
+                                   raw.begin() + static_cast<ptrdiff_t>(pos + sig_len));
+        tx.sig = bytes_to_hex(sig_b);
+        return tx;
+    }
+
     const std::string prefix_v1 = "QPQR1:";
     const std::string prefix_pq = "QPQR-R:";
     bool is_pq_qr = false;

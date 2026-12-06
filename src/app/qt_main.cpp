@@ -2065,11 +2065,9 @@ private:
         left_lay->addLayout(lf);
 
         auto* gen_row = new QHBoxLayout();
-        auto* gen_qr_btn = new QPushButton("Generate");
         auto* save_qr_btn = new QPushButton("Save (.bmp)");
         auto* copy_qr_btn = new QPushButton("Copy QPQR");
         auto* clear_qr_btn = new QPushButton("Clear");
-        gen_row->addWidget(gen_qr_btn);
         gen_row->addWidget(save_qr_btn);
         gen_row->addWidget(copy_qr_btn);
         gen_row->addWidget(clear_qr_btn);
@@ -2193,16 +2191,11 @@ private:
                 tx.sign(priv_bytes);
 
                 std::string payload = tx.to_qr_payload();
+                std::string barcode_payload = tx.to_qr_barcode_string();
                 last_qr_payload_ = QString::fromStdString(payload);
                 qr_payload_out_->setPlainText(last_qr_payload_);
-                try {
-                    last_qr_matrix_ = encode_qr_byte_mode(payload);
-                    qr_image_lbl_->setPixmap(qr_matrix_to_pixmap(last_qr_matrix_, 220));
-                } catch (...) {
-                    last_qr_matrix_ = QrMatrix{};
-                    qr_image_lbl_->setPixmap(QPixmap());
-                    qr_image_lbl_->setText("QPQR-R Quantum Payload Ready\n(Copy / Paste QPQR-R text below)");
-                }
+                last_qr_matrix_ = encode_qr_byte_mode(barcode_payload);
+                qr_image_lbl_->setPixmap(qr_matrix_to_pixmap(last_qr_matrix_, 240));
             } catch (const std::exception& ex) {
                 clear_barcode_preview();
                 qr_image_lbl_->setText(QString::fromStdString(std::string("Barcode Error:\n") + ex.what()));
@@ -2218,10 +2211,6 @@ private:
             auto_generate_barcode();
         });
 
-        connect(gen_qr_btn, &QPushButton::clicked, this, [this, auto_generate_barcode]() {
-            if (wallet_locked_) ensure_wallet_unlocked();
-            auto_generate_barcode();
-        });
         connect(qr_from_combo_, &QComboBox::currentIndexChanged, this, [auto_generate_barcode](int) {
             auto_generate_barcode();
         });

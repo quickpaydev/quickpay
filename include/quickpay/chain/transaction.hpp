@@ -34,6 +34,7 @@ struct P2PTxQKH {
     std::string tx_id() const;
 
     std::string to_qr_payload() const;
+    std::string to_qr_barcode_string() const;
     static P2PTxQKH from_qr_payload(const std::string& qr_payload);
 
     void sign(const std::vector<uint8_t>& private_key,

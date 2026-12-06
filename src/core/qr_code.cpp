@@ -37,25 +37,67 @@ const QrVersionSpec QR_SPECS[] = {
     {12, 65, 370, 24, 2, 92, 2, 93},
     {13, 69, 428, 26, 4,107, 0,  0},
     {14, 73, 461, 30, 3,115, 1,116},
+    {40, 177, 2956, 30, 19, 118, 6, 119},
 };
 
-const int ALIGN_CENTERS[15][5] = {
-    {0},
-    {0},
-    {6, 18, 0},
-    {6, 22, 0},
-    {6, 26, 0},
-    {6, 30, 0},
-    {6, 34, 0},
-    {6, 22, 38, 0},
-    {6, 24, 42, 0},
-    {6, 26, 46, 0},
-    {6, 28, 50, 0},
-    {6, 30, 54, 0},
-    {6, 32, 58, 0},
-    {6, 34, 62, 0},
-    {6, 26, 46, 66, 0},
-};
+const QrVersionSpec* spec_for_version(int version) {
+    for (const auto& s : QR_SPECS) {
+        if (s.version == version) return &s;
+    }
+    return nullptr;
+}
+
+std::vector<int> align_centers_for_version(int version) {
+    if (version == 40) {
+        return {6, 30, 58, 86, 114, 142, 170};
+    }
+    static const int ALIGN_CENTERS[15][5] = {
+        {0},
+        {0},
+        {6, 18, 0},
+        {6, 22, 0},
+        {6, 26, 0},
+        {6, 30, 0},
+        {6, 34, 0},
+        {6, 22, 38, 0},
+        {6, 24, 42, 0},
+        {6, 26, 46, 0},
+        {6, 28, 50, 0},
+        {6, 30, 54, 0},
+        {6, 32, 58, 0},
+        {6, 34, 62, 0},
+        {6, 26, 46, 66, 0},
+    };
+    std::vector<int> out;
+    if (version >= 1 && version <= 14) {
+        for (int k = 0; k < 5 && ALIGN_CENTERS[version][k] != 0; ++k) {
+            out.push_back(ALIGN_CENTERS[version][k]);
+        }
+    }
+    return out;
+}
+
+int alnum_value(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'Z') return 10 + (c - 'A');
+    switch (c) {
+        case ' ': return 36;
+        case '$': return 37;
+        case '%': return 38;
+        case '*': return 39;
+        case '+': return 40;
+        case '-': return 41;
+        case '.': return 42;
+        case '/': return 43;
+        case ':': return 44;
+        default: return -1;
+    }
+}
+
+char alnum_char(int v) {
+    static const char* kAlnum = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
+    return (v >= 0 && v < 45) ? kAlnum[v] : '?';
+}
 
 uint8_t gf_mul(uint8_t a, uint8_t b) {
     uint8_t r = 0;
@@ -141,10 +183,7 @@ void setup_function_patterns(QrMatrix& qr, std::vector<uint8_t>& is_func, int ve
     qr.set(n - 8, 8, true);
     is_func[static_cast<size_t>(n - 8) * n + 8] = 1;
 
-    std::vector<int> centers;
-    for (int k = 0; k < 5 && ALIGN_CENTERS[version][k] != 0; ++k) {
-        centers.push_back(ALIGN_CENTERS[version][k]);
-    }
+    std::vector<int> centers = align_centers_for_version(version);
     for (int r : centers) {
         for (int c : centers) {
             if ((r <= 8 && c <= 8) || (r <= 8 && c >= n - 9) || (r >= n - 9 && c <= 8)) continue;
@@ -209,33 +248,65 @@ void append_bits(std::vector<uint8_t>& bits, uint32_t val, int nbits) {
 int version_from_size(int n) {
     if (n < 21 || (n - 21) % 4 != 0) return -1;
     int v = (n - 21) / 4 + 1;
-    if (v < 1 || v > 14) return -1;
+    if (!spec_for_version(v)) return -1;
     return v;
 }
 
 }
 
 QrMatrix encode_qr_byte_mode(const std::string& payload) {
-    const QrVersionSpec* spec = nullptr;
-    for (const auto& s : QR_SPECS) {
-        int len_bits = (s.version <= 9) ? 8 : 16;
-        size_t total_bits = 4 + static_cast<size_t>(len_bits) + payload.size() * 8;
-        if (total_bits <= static_cast<size_t>(s.total_data_cw) * 8) {
-            spec = &s;
+    bool is_alnum = !payload.empty();
+    for (char c : payload) {
+        if (alnum_value(c) < 0) {
+            is_alnum = false;
             break;
         }
     }
+
+    const QrVersionSpec* spec = nullptr;
+    bool use_alnum = false;
+    for (const auto& s : QR_SPECS) {
+        int byte_len_bits = (s.version <= 9) ? 8 : 16;
+        size_t byte_bits = 4 + static_cast<size_t>(byte_len_bits) + payload.size() * 8;
+        if (byte_bits <= static_cast<size_t>(s.total_data_cw) * 8) {
+            spec = &s;
+            use_alnum = false;
+            break;
+        }
+        if (is_alnum) {
+            int al_len_bits = (s.version <= 9) ? 9 : ((s.version <= 26) ? 11 : 13);
+            size_t al_bits = 4 + static_cast<size_t>(al_len_bits) + (payload.size() / 2) * 11 + (payload.size() % 2) * 6;
+            if (al_bits <= static_cast<size_t>(s.total_data_cw) * 8) {
+                spec = &s;
+                use_alnum = true;
+                break;
+            }
+        }
+    }
     if (!spec) {
-        throw std::invalid_argument("QR payload exceeds Version 14 capacity");
+        throw std::invalid_argument("QR payload exceeds Version 40-L capacity");
     }
 
     std::vector<uint8_t> bits;
     bits.reserve(static_cast<size_t>(spec->total_data_cw) * 8);
-    append_bits(bits, 0x4, 4);
-    int len_bits = (spec->version <= 9) ? 8 : 16;
-    append_bits(bits, static_cast<uint32_t>(payload.size()), len_bits);
-    for (unsigned char c : payload) {
-        append_bits(bits, c, 8);
+    if (use_alnum) {
+        append_bits(bits, 0x2, 4);
+        int al_len_bits = (spec->version <= 9) ? 9 : ((spec->version <= 26) ? 11 : 13);
+        append_bits(bits, static_cast<uint32_t>(payload.size()), al_len_bits);
+        for (size_t i = 0; i + 1 < payload.size(); i += 2) {
+            uint32_t pair_val = static_cast<uint32_t>(alnum_value(payload[i]) * 45 + alnum_value(payload[i + 1]));
+            append_bits(bits, pair_val, 11);
+        }
+        if (payload.size() % 2 == 1) {
+            append_bits(bits, static_cast<uint32_t>(alnum_value(payload.back())), 6);
+        }
+    } else {
+        append_bits(bits, 0x4, 4);
+        int len_bits = (spec->version <= 9) ? 8 : 16;
+        append_bits(bits, static_cast<uint32_t>(payload.size()), len_bits);
+        for (unsigned char c : payload) {
+            append_bits(bits, c, 8);
+        }
     }
 
     size_t cap_bits = static_cast<size_t>(spec->total_data_cw) * 8;
@@ -453,7 +524,9 @@ std::string decode_qr_from_bmp(const std::string& filepath) {
     int n = box_w / mod_px;
     int version = version_from_size(n);
     if (version < 1) throw std::runtime_error("Unsupported QR matrix size");
-    const QrVersionSpec& spec = QR_SPECS[version - 1];
+    const QrVersionSpec* spec_ptr = spec_for_version(version);
+    if (!spec_ptr) throw std::runtime_error("Unsupported QR version");
+    const QrVersionSpec& spec = *spec_ptr;
 
     QrMatrix qr;
     qr.size = n;
@@ -532,15 +605,30 @@ std::string decode_qr_from_bmp(const std::string& filepath) {
 
     size_t bp = 0;
     uint32_t mode = read_bits(bp, 4);
-    if (mode != 0x4) {
-        throw std::runtime_error("Decoded QR is not Byte-mode");
-    }
-    int len_bits = (version <= 9) ? 8 : 16;
-    uint32_t len = read_bits(bp, len_bits);
     std::string out;
-    out.reserve(len);
-    for (uint32_t i = 0; i < len; ++i) {
-        out.push_back(static_cast<char>(read_bits(bp, 8)));
+    if (mode == 0x4) {
+        int len_bits = (version <= 9) ? 8 : 16;
+        uint32_t len = read_bits(bp, len_bits);
+        out.reserve(len);
+        for (uint32_t i = 0; i < len; ++i) {
+            out.push_back(static_cast<char>(read_bits(bp, 8)));
+        }
+    } else if (mode == 0x2) {
+        int len_bits = (version <= 9) ? 9 : ((version <= 26) ? 11 : 13);
+        uint32_t len = read_bits(bp, len_bits);
+        out.reserve(len);
+        uint32_t pairs = len / 2;
+        for (uint32_t i = 0; i < pairs; ++i) {
+            uint32_t v = read_bits(bp, 11);
+            out.push_back(alnum_char(static_cast<int>(v / 45)));
+            out.push_back(alnum_char(static_cast<int>(v % 45)));
+        }
+        if (len % 2 == 1) {
+            uint32_t v = read_bits(bp, 6);
+            out.push_back(alnum_char(static_cast<int>(v)));
+        }
+    } else {
+        throw std::runtime_error("Decoded QR mode is not Byte or Alphanumeric");
     }
     return out;
 }
