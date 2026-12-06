@@ -1031,7 +1031,13 @@ MempoolResult QuickPayNode::submit_tx_internal(const P2PTxQKH& tx, uint64_t sour
     MempoolResult res;
     {
         std::lock_guard<std::mutex> lk(state_mu_);
-        res = mempool_.add_tx(tx, chain_);
+        if (net_params_.version_tag == "01" && !is_pq_pubkey_hex(tx.pubkey) &&
+            is_protocol_active(net_params_.version_tag, chain_.height(), 5)) {
+            res.accepted = false;
+            res.reason = "Legacy non-quantum transactions rejected after height 10000";
+        } else {
+            res = mempool_.add_tx(tx, chain_);
+        }
     }
     if (!res.accepted) {
         if (res.reason.find("Duplicate") == std::string::npos) {

@@ -67,7 +67,8 @@ const std::vector<ProtocolUpgrade>& network_upgrades(const std::string& version_
         {1, 0, "QKH-TLV-3S Genesis"},
         {2, 1800, "QPQR1-TLV & Ed25519-QP"},
         {3, 7500, "P2P Mesh Peer Discovery & Sync Hardening"},
-        {4, 9500, "QP-PQ-SHA3 Quantum Resistance"}
+        {4, 9500, "QP-PQ-SHA3 Quantum Resistance"},
+        {5, 10000, "QP-PQ-SHA3 Quantum-Only Enforcement"}
     };
     static const std::vector<ProtocolUpgrade> kDefaultUpgrades = {
         {1, 0, "QKH-TLV-3S Genesis"}

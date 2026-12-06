@@ -497,6 +497,9 @@ static void test_quantum_resistant_pq_sha3() {
     assert(active_protocol_at("01", 9500).version == 4);
     assert(std::string(active_protocol_at("01", 9500).name) == "QP-PQ-SHA3 Quantum Resistance");
     assert(is_protocol_active("01", 9500, 4));
+    assert(active_protocol_at("01", 10000).version == 5);
+    assert(std::string(active_protocol_at("01", 10000).name) == "QP-PQ-SHA3 Quantum-Only Enforcement");
+    assert(is_protocol_active("01", 10000, 5));
 
     std::vector<uint8_t> sk_pq(32, 0x77);
     std::vector<uint8_t> pk_pq = derive_pq_public_key(sk_pq);
