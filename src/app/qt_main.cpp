@@ -2264,7 +2264,14 @@ private:
                 } catch (...) {
                     pub_ok = false;
                 }
-                bool ok = pub_ok && default_signature_scheme().verify(tx.pubkey, tx.signing_payload_bytes(), tx.sig);
+                const bool payer_pq = is_pq_pubkey_hex(tx.pubkey);
+                const size_t payer_sig_len = payer_pq ? QuantumHashSignatureScheme::SIG_HEX_LEN : 128;
+                const bool sig_ok = (tx.is_qr_mutual() && tx.sig.size() > payer_sig_len)
+                    ? tx.verify_signature()
+                    : (payer_pq
+                        ? quantum_signature_scheme().verify(tx.pubkey, tx.signing_payload_bytes(), tx.sig)
+                        : default_signature_scheme().verify(tx.pubkey, tx.signing_payload_bytes(), tx.sig));
+                bool ok = pub_ok && sig_ok;
                 QString info = QString::fromStdString(
                     "Payer Digital Signature: " + std::string(ok ? "VALID" : "INVALID") + "\n" +
                     "TxID: " + tx.tx_id() + "\n" +
