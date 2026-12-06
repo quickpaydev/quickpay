@@ -1,0 +1,22 @@
+name: QuickPay CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build core, node, CLI, and tests
+        run: cmake --build build --target quickpay_node quickpay_cli quickpay_wallet quickpay_tests quickpay_node_tests -j$(nproc)
+
+      - name: Run CTest
+        run: ctest --test-dir build --output-on-failure
