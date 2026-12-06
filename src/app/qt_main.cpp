@@ -2066,7 +2066,7 @@ private:
 
         auto* gen_row = new QHBoxLayout();
         auto* save_qr_btn = new QPushButton("Save (.bmp)");
-        auto* copy_qr_btn = new QPushButton("Copy QPQR1");
+        auto* copy_qr_btn = new QPushButton("Copy QPQR");
         auto* clear_qr_btn = new QPushButton("Clear");
         gen_row->addWidget(save_qr_btn);
         gen_row->addWidget(copy_qr_btn);
@@ -2086,7 +2086,7 @@ private:
         auto* right_box = new QGroupBox("Accept Quick Pay Barcode (Recipient)");
         auto* right_lay = new QVBoxLayout(right_box);
         qr_scan_input_ = new QPlainTextEdit();
-        qr_scan_input_->setPlaceholderText("Paste QPQR1 payload or open a Quick Pay Barcode .bmp file");
+        qr_scan_input_->setPlaceholderText("Paste QPQR1 / QPQR-R payload or open a Quick Pay Barcode .bmp file");
         qr_scan_input_->setMaximumHeight(100);
         right_lay->addWidget(qr_scan_input_);
 
@@ -2097,7 +2097,7 @@ private:
         scan_row->addWidget(inspect_btn);
         right_lay->addLayout(scan_row);
 
-        qr_verify_lbl_ = new QLabel("Status: Waiting for QPQR1 payload");
+        qr_verify_lbl_ = new QLabel("Status: Waiting for QPQR1 / QPQR-R payload");
         qr_verify_lbl_->setWordWrap(true);
         right_lay->addWidget(qr_verify_lbl_);
 
@@ -2143,7 +2143,7 @@ private:
 
                 JsonObject ep;
                 ep["blocks"] = JsonValue(1);
-                ep["weight"] = JsonValue(380);
+                ep["weight"] = JsonValue(is_pq_pubkey_hex(e->pubkey_hex) ? 9800 : 380);
                 std::string auto_fee = rpc_call("estimatefee", ep).as_object().at("estimated_fee").as_string();
                 qr_fee_edit_->setText(QString::fromStdString(auto_fee));
                 Decimal fee = Decimal::parse(auto_fee);
@@ -2176,10 +2176,16 @@ private:
                 tx.sign(priv_bytes);
 
                 std::string payload = tx.to_qr_payload();
-                last_qr_matrix_ = encode_qr_byte_mode(payload);
                 last_qr_payload_ = QString::fromStdString(payload);
-                qr_image_lbl_->setPixmap(qr_matrix_to_pixmap(last_qr_matrix_, 220));
                 qr_payload_out_->setPlainText(last_qr_payload_);
+                try {
+                    last_qr_matrix_ = encode_qr_byte_mode(payload);
+                    qr_image_lbl_->setPixmap(qr_matrix_to_pixmap(last_qr_matrix_, 220));
+                } catch (...) {
+                    last_qr_matrix_ = QrMatrix{};
+                    qr_image_lbl_->setPixmap(QPixmap());
+                    qr_image_lbl_->setText("QPQR-R Quantum Payload Ready\n(Copy / Paste QPQR-R text below)");
+                }
             } catch (...) {
                 clear_barcode_preview();
             }

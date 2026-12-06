@@ -545,6 +545,10 @@ static void test_quantum_resistant_pq_sha3() {
     pq_qr.sign(sk_pq);
     pq_qr.counter_sign_recipient(sk_bob, bytes_to_hex(pk_bob));
     assert(pq_qr.verify_signature());
+    std::string pq_qr_payload = pq_qr.to_qr_payload();
+    assert(pq_qr_payload.rfind("QPQR-R:", 0) == 0);
+    P2PTxQKH pq_qr_parsed = P2PTxQKH::from_qr_payload(pq_qr_payload);
+    assert(pq_qr_parsed.verify_signature());
 
     QuickPayChain pq_chain("02", DEFAULT_MAX_BLOCK_WEIGHT);
     uint64_t t0 = 1764835200ULL;
