@@ -525,6 +525,11 @@ static void test_quantum_resistant_pq_sha3() {
     assert(pq_tx.sig.size() == QuantumHashSignatureScheme::SIG_HEX_LEN);
     assert(pq_tx.verify_signature());
 
+    // Verify canonical JSON / RPC round-trip preserves PQ signature validity
+    std::string pq_rpc_json = JsonValue(pq_tx.to_json_object()).dump_canonical();
+    P2PTxQKH pq_roundtrip = P2PTxQKH::from_json(JsonValue::parse(pq_rpc_json));
+    assert(pq_roundtrip.verify_signature());
+
     P2PTxQKH tampered = pq_tx;
     tampered.amount = Decimal::parse("6.00000000");
     assert(!tampered.verify_signature());

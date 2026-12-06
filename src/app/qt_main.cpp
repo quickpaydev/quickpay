@@ -1416,7 +1416,17 @@ private:
             if (priv.size() != 32 || all_zero) {
                 throw std::runtime_error("Private key must be 32 non-zero bytes (64 hex chars)");
             }
-            auto pub = gui_derive_pubkey(priv);
+            auto key_type_choice = QMessageBox::question(
+                this,
+                "Key Type",
+                "Import this private key as a Quantum-Resistant (0x03 QP-PQ-SHA3) address?\n\n"
+                "Yes = Quantum-Resistant (0x03, recommended for height >= 10000)\n"
+                "No = Legacy Ed25519 (0x02)",
+                QMessageBox::Yes | QMessageBox::No,
+                QMessageBox::Yes);
+            auto pub = (key_type_choice == QMessageBox::Yes)
+                           ? derive_pq_public_key(priv)
+                           : gui_derive_pubkey(priv);
             std::string addr = derive_qkh_address(pub);
             if (!find_wallet_entry(addr)) {
                 wallet_entries_.push_back({lbl.trimmed().toStdString(), addr, bytes_to_hex(pub), bytes_to_hex(priv)});
@@ -1880,9 +1890,12 @@ private:
         auto refresh_fee_estimate = [this]() {
             try {
                 int target_blocks = send_target_combo_->currentData().toInt();
+                std::string from_addr = send_from_combo_->currentData().toString().toStdString();
+                const GuiWalletEntry* e = find_wallet_entry(from_addr);
+                int est_weight = (e && is_pq_pubkey_hex(e->pubkey_hex)) ? 5000 : 320;
                 JsonObject p;
                 p["blocks"] = JsonValue(target_blocks);
-                p["weight"] = JsonValue(320);
+                p["weight"] = JsonValue(est_weight);
                 JsonValue r = rpc_call("estimatefee", p);
                 const auto& ro = r.as_object();
                 std::string est = ro.at("estimated_fee").as_string();
@@ -1893,7 +1906,7 @@ private:
                 try {
                     min_fpw = rpc_call("getnetworkinfo").as_object().at("min_fee_per_weight").as_int();
                 } catch (...) {}
-                Decimal min_total = Decimal::from_raw(min_fpw * 320);
+                Decimal min_total = Decimal::from_raw(min_fpw * est_weight);
 
                 send_fee_rate_lbl_->setText(QString::fromStdString(
                     "Rate: " + std::to_string(fpw_uqp) + " uQP/byte | Min threshold: " + min_total.to_string() + " QP"));
@@ -1917,8 +1930,9 @@ private:
         connect(cc_manual_nonce_chk_, &QCheckBox::toggled, this, [this](bool on) {
             cc_manual_nonce_edit_->setEnabled(on);
         });
-        connect(send_from_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+        connect(send_from_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, refresh_fee_estimate](int) {
             update_coin_control_info();
+            refresh_fee_estimate();
         });
         connect(max_btn, &QPushButton::clicked, this, [this]() {
             try {
