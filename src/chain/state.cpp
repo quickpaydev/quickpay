@@ -351,9 +351,9 @@ ValidationResult QuickPayChain::validate_context_free(
             !is_protocol_active(network_version_, block.header.index, 4)) {
             return ValidationResult::fail(5, "QP-PQ-SHA3 quantum-resistant transactions activate at height 9500");
         }
-        if (network_version_ == "01" && !is_pq_pubkey_hex(tx.pubkey) &&
+        if (network_version_ == "01" && !tx.is_full_pq_signed() &&
             is_protocol_active(network_version_, block.header.index, 5)) {
-            return ValidationResult::fail(5, "Legacy non-quantum transactions rejected after height 10000");
+            return ValidationResult::fail(5, "Legacy non-quantum transactions and QPQR1 payloads rejected after height 10000");
         }
         if (!tx.verify_signature(scheme_)) {
             return ValidationResult::fail(5, "P2P transaction signature verification failed");

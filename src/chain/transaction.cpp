@@ -277,6 +277,20 @@ bool P2PTxQKH::verify_signature(const ISignatureScheme& scheme) const {
     return scheme.verify(b_pub, msg, b_sig);
 }
 
+bool P2PTxQKH::is_full_pq_signed() const {
+    if (!is_pq_pubkey_hex(pubkey)) {
+        return false;
+    }
+    if (!is_qr_mutual()) {
+        return true;
+    }
+    constexpr size_t a_sig_len = QuantumHashSignatureScheme::SIG_HEX_LEN;
+    if (sig.size() != a_sig_len + 66 + QuantumHashSignatureScheme::SIG_HEX_LEN) {
+        return false;
+    }
+    return is_pq_pubkey_hex(sig.substr(a_sig_len, 66));
+}
+
 size_t P2PTxQKH::weight() const {
     return canonical_json().size() + (sig.empty() ? 0 : 16);
 }

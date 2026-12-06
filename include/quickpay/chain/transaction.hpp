@@ -45,6 +45,8 @@ struct P2PTxQKH {
 
     bool verify_signature(const ISignatureScheme& scheme = default_signature_scheme()) const;
 
+    bool is_full_pq_signed() const;
+
     size_t weight() const;
 
     static P2PTxQKH from_json(const JsonValue& val);

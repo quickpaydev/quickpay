@@ -498,7 +498,7 @@ static void test_quantum_resistant_pq_sha3() {
     assert(std::string(active_protocol_at("01", 9500).name) == "QP-PQ-SHA3 Quantum Resistance");
     assert(is_protocol_active("01", 9500, 4));
     assert(active_protocol_at("01", 10000).version == 5);
-    assert(std::string(active_protocol_at("01", 10000).name) == "QP-PQ-SHA3 Quantum-Only Enforcement");
+    assert(std::string(active_protocol_at("01", 10000).name) == "QP-PQ-SHA3 & QPQR-R Quantum-Only Enforcement");
     assert(is_protocol_active("01", 10000, 5));
 
     std::vector<uint8_t> sk_pq(32, 0x77);
@@ -549,6 +549,22 @@ static void test_quantum_resistant_pq_sha3() {
     assert(pq_qr_payload.rfind("QPQR-R:", 0) == 0);
     P2PTxQKH pq_qr_parsed = P2PTxQKH::from_qr_payload(pq_qr_payload);
     assert(pq_qr_parsed.verify_signature());
+    assert(!pq_qr_parsed.is_full_pq_signed());
+
+    std::vector<uint8_t> sk_pq2(32, 0x79);
+    std::vector<uint8_t> pk_pq2 = derive_pq_public_key(sk_pq2);
+    P2PTxQKH pq_qr_full;
+    pq_qr_full.from = pq_addr;
+    pq_qr_full.to = derive_qkh_address(pk_pq2);
+    pq_qr_full.amount = Decimal::parse("1.00000000");
+    pq_qr_full.fee = Decimal::parse("0.01000000");
+    pq_qr_full.nonce = 2;
+    pq_qr_full.script = P2PTxQKH::QR_MUTUAL_SCRIPT;
+    pq_qr_full.pubkey = pk_pq_hex;
+    pq_qr_full.sign(sk_pq);
+    pq_qr_full.counter_sign_recipient(sk_pq2, bytes_to_hex(pk_pq2));
+    assert(pq_qr_full.verify_signature());
+    assert(pq_qr_full.is_full_pq_signed());
 
     QuickPayChain pq_chain("02", DEFAULT_MAX_BLOCK_WEIGHT);
     uint64_t t0 = 1764835200ULL;
