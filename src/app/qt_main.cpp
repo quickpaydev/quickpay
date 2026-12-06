@@ -34,6 +34,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QMetaObject>
 #include <QPainter>
 #include <QPixmap>
 #include <QPlainTextEdit>
@@ -52,12 +53,14 @@
 #include <QWidget>
 
 #include <algorithm>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <random>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -591,20 +594,27 @@ public:
         connect(net_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
             std::string net_name = net_combo_->currentData().toString().toStdString();
             port_edit_->setText(QString::number(parse_network_name(net_name).default_rpc_port));
+            last_ui_net_.clear();
+            update_unit_labels();
             refresh_all();
         });
         connect(node_toggle_btn_, &QPushButton::clicked, this, [this]() { toggle_embedded_node(); });
-        connect(refresh_btn_, &QPushButton::clicked, this, [this]() { refresh_all(); });
+        connect(refresh_btn_, &QPushButton::clicked, this, [this]() {
+            last_ui_net_.clear();
+            refresh_all();
+        });
 
         reload_wallet_combos();
+        update_unit_labels();
 
         auto* timer = new QTimer(this);
         connect(timer, &QTimer::timeout, this, [this]() { refresh_all(); });
-        timer->start(3000);
+        timer->start(5000);
         QTimer::singleShot(120, this, [this]() { auto_connect_or_start(); });
     }
 
     ~QuickPayMainWindow() override {
+        shutting_down_.store(true);
         stop_embedded_node();
     }
 
@@ -668,6 +678,8 @@ private:
     QLineEdit* send_amt_edit_ = nullptr;
     QComboBox* send_fee_mode_combo_ = nullptr;
     QComboBox* send_target_combo_ = nullptr;
+    QLabel* send_amt_form_lbl_ = nullptr;
+    QLabel* send_fee_form_lbl_ = nullptr;
     QLabel* send_fee_rate_lbl_ = nullptr;
     QLineEdit* send_fee_edit_ = nullptr;
     QCheckBox* send_deduct_fee_chk_ = nullptr;
@@ -713,6 +725,19 @@ private:
     std::unique_ptr<RpcServer> embedded_rpc_;
     std::vector<GuiWalletEntry> wallet_entries_;
     std::vector<JsonObject> recent_tx_cache_;
+    std::atomic<bool> refresh_in_flight_{false};
+    std::atomic<bool> shutting_down_{false};
+    int64_t last_ui_height_ = -1;
+    int64_t last_ui_mempool_ = -1;
+    std::string last_ui_active_addr_;
+    std::string last_ui_net_;
+    QString last_ui_unit_;
+    Decimal cached_spendable_;
+    Decimal cached_immature_;
+    Decimal cached_total_;
+    Decimal cached_cc_spendable_;
+    Decimal cached_cc_immature_;
+    QIcon cached_pickaxe_icon_;
     bool wallet_encrypted_ = false;
     bool wallet_locked_ = false;
     std::string active_passphrase_;
@@ -820,6 +845,31 @@ private:
         } catch (...) {
             return QString::fromStdString(s);
         }
+    }
+
+    void update_unit_labels() {
+        const QString m_sym = main_unit_sym();
+        const QString s_sym = sub_unit_sym();
+        if (send_amt_form_lbl_) send_amt_form_lbl_->setText("Amount (" + m_sym + "):");
+        if (send_fee_form_lbl_) send_fee_form_lbl_->setText("Fee (" + m_sym + "):");
+        if (send_fee_mode_combo_ && send_fee_mode_combo_->count() > 1) {
+            send_fee_mode_combo_->setItemText(1, "Custom Fee (" + m_sym + ")");
+        }
+        if (send_fee_rate_lbl_) {
+            send_fee_rate_lbl_->setText("Rate: 100 " + s_sym + "/byte | Min threshold: " +
+                                        (send_from_combo_ && is_pq_pubkey_hex(
+                                             find_wallet_entry(send_from_combo_->currentData().toString().toStdString())
+                                                 ? find_wallet_entry(send_from_combo_->currentData().toString().toStdString())->pubkey_hex
+                                                 : "")
+                                             ? QString("0.00500000 ")
+                                             : QString("0.00032000 ")) +
+                                        m_sym);
+        }
+        if (spendable_lbl_) spendable_lbl_->setText(format_qp_amount(cached_spendable_));
+        if (immature_lbl_) immature_lbl_->setText(format_qp_amount(cached_immature_));
+        if (total_lbl_) total_lbl_->setText(format_qp_amount(cached_total_));
+        if (cc_spendable_lbl_) cc_spendable_lbl_->setText(format_qp_amount(cached_cc_spendable_));
+        if (cc_immature_lbl_) cc_immature_lbl_->setText(format_qp_amount(cached_cc_immature_));
     }
 
     JsonValue rpc_call(const std::string& method, const JsonObject& params = {}) {
@@ -1090,6 +1140,8 @@ private:
             opt_minimize_on_close_ = min_close_chk->isChecked();
             opt_unit_ = unit_combo->currentData().toString();
             save_settings();
+            last_ui_unit_.clear();
+            update_unit_labels();
             refresh_all();
         }
     }
@@ -1627,6 +1679,8 @@ private:
     void update_coin_control_info() {
         QString addr = send_from_combo_->currentData().toString();
         if (addr.isEmpty()) {
+            cached_cc_spendable_ = Decimal();
+            cached_cc_immature_ = Decimal();
             cc_spendable_lbl_->setText(format_qp_amount(Decimal()));
             cc_immature_lbl_->setText(format_qp_amount(Decimal()));
             cc_nonce_lbl_->setText("0");
@@ -1637,8 +1691,10 @@ private:
             bp["address"] = JsonValue(addr.toStdString());
             JsonValue br = rpc_call("getbalance", bp);
             const auto& bo = br.as_object();
-            cc_spendable_lbl_->setText(format_qp_amount_str(bo.at("balance").as_string()));
-            cc_immature_lbl_->setText(format_qp_amount_str(bo.at("immature_balance").as_string()));
+            cached_cc_spendable_ = Decimal::parse(bo.at("balance").as_string());
+            cached_cc_immature_ = Decimal::parse(bo.at("immature_balance").as_string());
+            cc_spendable_lbl_->setText(format_qp_amount(cached_cc_spendable_));
+            cc_immature_lbl_->setText(format_qp_amount(cached_cc_immature_));
             cc_nonce_lbl_->setText(QString::number(bo.at("nonce").as_int()));
         } catch (...) {
         }
@@ -1885,12 +1941,14 @@ private:
 
         auto* send_btn = new QPushButton("Sign & Broadcast Payment");
 
+        send_amt_form_lbl_ = new QLabel("Amount (" + main_unit_sym() + "):");
+        send_fee_form_lbl_ = new QLabel("Fee (" + main_unit_sym() + "):");
         form->addRow("Pay To:", send_to_edit_);
-        form->addRow("Amount (QP):", amt_row);
+        form->addRow(send_amt_form_lbl_, amt_row);
         form->addRow("Fee Mode:", send_fee_mode_combo_);
         form->addRow("Confirmation Target:", send_target_combo_);
         form->addRow("Fee Rate (fee/byte):", send_fee_rate_lbl_);
-        form->addRow("Fee (QP):", fee_row);
+        form->addRow(send_fee_form_lbl_, fee_row);
         form->addRow("", send_deduct_fee_chk_);
         form->addRow("", send_btn);
         lay->addWidget(pay_box);
@@ -2481,116 +2539,260 @@ private:
     }
 
     void refresh_all() {
-        try {
-            JsonValue info = rpc_call("getblockchaininfo");
-            const auto& o = info.as_object();
-            std::string status =
-                (embedded_node_ ? "Embedded | " : "RPC | ") +
-                o.at("network").as_string() +
-                " | Height: " + std::to_string(o.at("height").as_int()) +
-                " | Diff: " + o.at("difficulty_prefix").as_string() +
-                " | Peers: " + std::to_string(o.at("peer_count").as_int()) +
-                " | Mempool: " + std::to_string(o.at("mempool_size").as_int());
-            bool is_sync = o.at("syncing").as_bool();
-            sync_bar_->setRange(0, is_sync ? 0 : 100);
-            if (!is_sync) sync_bar_->setValue(100);
-            status_label_->setText(QString::fromStdString(status));
-
-            try {
-                if (!qr_to_edit_->text().trimmed().isEmpty() || !qr_amt_edit_->text().trimmed().isEmpty()) {
-                    std::string from_addr = qr_from_combo_->currentData().toString().toStdString();
-                    const GuiWalletEntry* e = find_wallet_entry(from_addr);
-                    JsonObject ep;
-                    ep["blocks"] = JsonValue(1);
-                    ep["weight"] = JsonValue((e && is_pq_pubkey_hex(e->pubkey_hex)) ? 9800 : 380);
-                    qr_fee_edit_->setText(QString::fromStdString(rpc_call("estimatefee", ep).as_object().at("estimated_fee").as_string()));
-                }
-            } catch (...) {
-            }
-
-            Decimal total_wallet;
-            for (const auto& e : wallet_entries_) {
-                JsonObject bp;
-                bp["address"] = JsonValue(e.address);
-                JsonValue br = rpc_call("getbalance", bp);
-                total_wallet += Decimal::parse(br.as_object().at("balance").as_string());
-            }
-            total_lbl_->setText(format_qp_amount(total_wallet));
-
-            QString active = active_addr_combo_->currentData().toString();
-            if (!active.isEmpty()) {
-                JsonObject ap;
-                ap["address"] = JsonValue(active.toStdString());
-                ap["limit"] = JsonValue(50);
-                JsonValue ar = rpc_call("getaddresstxs", ap);
-                const auto& ao = ar.as_object();
-                spendable_lbl_->setText(format_qp_amount_str(ao.at("balance").as_string()));
-                immature_lbl_->setText(format_qp_amount_str(ao.at("immature_balance").as_string()));
-                nonce_lbl_->setText(QString::number(ao.at("nonce").as_int()));
-
-                const auto& txs = ao.at("transactions").as_array();
-                recent_tx_cache_.clear();
-                recent_tx_cache_.reserve(txs.size());
-                recent_tx_table_->setRowCount(static_cast<int>(txs.size()));
-                for (int i = 0; i < static_cast<int>(txs.size()); ++i) {
-                    const auto& to = txs[i].as_object();
-                    recent_tx_cache_.push_back(to);
-                    std::string dir = to.at("direction").as_string();
-                    std::string cp = (dir == "send") ? to.at("to").as_string() : to.at("from").as_string();
-                    auto* dir_item = new QTableWidgetItem(QString::fromStdString(dir));
-                    if (dir == "coinbase") {
-                        dir_item->setIcon(create_pickaxe_icon());
-                    }
-                    recent_tx_table_->setItem(i, 0, dir_item);
-                    recent_tx_table_->setItem(i, 1, new QTableWidgetItem(format_qp_amount_str(to.at("amount").as_string())));
-                    recent_tx_table_->setItem(i, 2, new QTableWidgetItem(QString::number(to.at("confirmations").as_int())));
-                    recent_tx_table_->setItem(i, 3, new QTableWidgetItem(QString::number(to.at("block_height").as_int())));
-                    recent_tx_table_->setItem(i, 4, new QTableWidgetItem(QString::fromStdString(cp)));
-                    recent_tx_table_->setItem(i, 5, new QTableWidgetItem(QString::fromStdString(to.at("tx_id").as_string())));
-                }
-            }
-
-            update_coin_control_info();
-
-            if (node_win_ && node_win_->isVisible()) {
-                JsonValue ni = rpc_call("getnetworkinfo");
-                const auto& no = ni.as_object();
-                std::string ddir = no.at("data_dir").as_string();
-                nw_client_ver_->setText(QString::fromStdString(no.at("client_version").as_string()));
-                nw_user_agent_->setText(QString::fromStdString(no.at("user_agent").as_string()));
-                nw_data_dir_->setText(QString::fromStdString(ddir.empty() ? "(in-memory)" : ddir));
-                nw_blocks_dir_->setText(QString::fromStdString(ddir.empty() ? "(in-memory)" : (ddir + "/blocks")));
-                int64_t st_ts = o.at("startup_time").as_int();
-                nw_startup_time_->setText(st_ts > 0 ? QDateTime::fromSecsSinceEpoch(st_ts).toString(Qt::ISODate) : "-");
-
-                nw_conns_->setText(QString::number(o.at("peer_count").as_int()));
-                nw_local_addr_->setText(QString::fromStdString(no.at("listen_addr").as_string() + ":" + std::to_string(no.at("p2p_port").as_int())));
-                nw_height_->setText(QString::number(o.at("height").as_int()));
-                int64_t lb_ts = o.at("last_block_time").as_int();
-                nw_last_blk_time_->setText(lb_ts > 0 ? QDateTime::fromSecsSinceEpoch(lb_ts).toString(Qt::ISODate) : "-");
-                nw_mp_txs_->setText(QString::number(o.at("mempool_size").as_int()));
-                nw_mp_mem_->setText(format_bytes_human(static_cast<uint64_t>(o.at("mempool_bytes").as_int())));
-                nw_bytes_sent_->setText(format_bytes_human(static_cast<uint64_t>(o.at("bytes_sent").as_int())));
-                nw_bytes_recv_->setText(format_bytes_human(static_cast<uint64_t>(o.at("bytes_recv").as_int())));
-
-                JsonValue peers = rpc_call("getpeerinfo");
-                const auto& parr = peers.as_array();
-                nw_peers_table_->setRowCount(static_cast<int>(parr.size()));
-                for (int i = 0; i < static_cast<int>(parr.size()); ++i) {
-                    const auto& po = parr[i].as_object();
-                    nw_peers_table_->setItem(i, 0, new QTableWidgetItem(QString::number(po.at("id").as_int())));
-                    nw_peers_table_->setItem(i, 1, new QTableWidgetItem(QString::fromStdString(po.at("endpoint").as_string())));
-                    nw_peers_table_->setItem(i, 2, new QTableWidgetItem(QString::number(po.at("height").as_int())));
-                    nw_peers_table_->setItem(i, 3, new QTableWidgetItem(QString::number(po.at("ping_ms").as_int())));
-                    nw_peers_table_->setItem(i, 4, new QTableWidgetItem(po.at("inbound").as_bool() ? "Inbound" : "Outbound"));
-                    nw_peers_table_->setItem(i, 5, new QTableWidgetItem(QString::number(po.at("misbehavior_score").as_int())));
-                }
-            }
-        } catch (const std::exception& ex) {
-            sync_bar_->setRange(0, 100);
-            sync_bar_->setValue(0);
-            status_label_->setText(QString("Disconnected: ") + ex.what());
+        if (shutting_down_.load() || refresh_in_flight_.exchange(true)) {
+            return;
         }
+        const std::string host = host_edit_->text().trimmed().toStdString();
+        const uint16_t port = static_cast<uint16_t>(port_edit_->text().toUInt());
+        const std::string token = token_edit_->text().toStdString();
+        const bool is_embedded = (embedded_node_ != nullptr);
+        const std::string active_addr = active_addr_combo_->currentData().toString().toStdString();
+        const std::string send_from_addr = send_from_combo_->currentData().toString().toStdString();
+        const std::string qr_from_addr = qr_from_combo_->currentData().toString().toStdString();
+        const bool need_qr_fee = !qr_to_edit_->text().trimmed().isEmpty() || !qr_amt_edit_->text().trimmed().isEmpty();
+        const GuiWalletEntry* qr_entry = find_wallet_entry(qr_from_addr);
+        const int qr_weight = (qr_entry && is_pq_pubkey_hex(qr_entry->pubkey_hex)) ? 9800 : 380;
+        const bool nw_visible = (node_win_ && node_win_->isVisible());
+
+        std::vector<std::string> wallet_addrs;
+        wallet_addrs.reserve(wallet_entries_.size());
+        for (const auto& e : wallet_entries_) {
+            wallet_addrs.push_back(e.address);
+        }
+
+        const int64_t prev_h = last_ui_height_;
+        const int64_t prev_mp = last_ui_mempool_;
+        const std::string prev_addr = last_ui_active_addr_;
+        const std::string cur_net = net_combo_->currentData().toString().toStdString();
+        const std::string prev_net = last_ui_net_;
+        const QString cur_unit = opt_unit_;
+        const QString prev_unit = last_ui_unit_;
+
+        std::thread([this, host, port, token, is_embedded, active_addr, send_from_addr,
+                     need_qr_fee, qr_weight, nw_visible, wallet_addrs = std::move(wallet_addrs),
+                     prev_h, prev_mp, prev_addr, cur_net, prev_net, cur_unit, prev_unit]() {
+            auto bg_call = [&](const std::string& m, const JsonObject& p = {}) -> JsonValue {
+                JsonValue resp = RpcClient::call(host, port, m, p, token);
+                const auto& obj = resp.as_object();
+                if (!obj.at("error").is_null()) {
+                    throw std::runtime_error(obj.at("error").dump_canonical());
+                }
+                return obj.at("result");
+            };
+
+            struct Snapshot {
+                bool ok = false;
+                std::string err;
+                JsonObject chain_info;
+                std::string qr_fee;
+                Decimal total_wallet;
+                bool has_active = false;
+                bool txs_updated = false;
+                std::string active_bal;
+                std::string active_imm;
+                int64_t active_nonce = 0;
+                std::vector<JsonObject> txs;
+                bool has_cc = false;
+                std::string cc_bal;
+                std::string cc_imm;
+                int64_t cc_nonce = 0;
+                bool has_nw = false;
+                JsonObject net_info;
+                JsonArray peers;
+            };
+
+            Snapshot snap;
+            try {
+                snap.chain_info = bg_call("getblockchaininfo").as_object();
+                const int64_t new_h = snap.chain_info.at("height").as_int();
+                const int64_t new_mp = snap.chain_info.at("mempool_size").as_int();
+
+                if (need_qr_fee) {
+                    try {
+                        JsonObject ep;
+                        ep["blocks"] = JsonValue(1);
+                        ep["weight"] = JsonValue(qr_weight);
+                        snap.qr_fee = bg_call("estimatefee", ep).as_object().at("estimated_fee").as_string();
+                    } catch (...) {}
+                }
+
+                for (const auto& addr : wallet_addrs) {
+                    JsonObject bp;
+                    bp["address"] = JsonValue(addr);
+                    JsonValue br = bg_call("getbalance", bp);
+                    snap.total_wallet += Decimal::parse(br.as_object().at("balance").as_string());
+                }
+
+                if (!active_addr.empty()) {
+                    snap.has_active = true;
+                    const bool need_txs = (new_h != prev_h) || (new_mp != prev_mp) ||
+                                          (active_addr != prev_addr) || (cur_net != prev_net) || (cur_unit != prev_unit);
+                    if (need_txs) {
+                        JsonObject ap;
+                        ap["address"] = JsonValue(active_addr);
+                        ap["limit"] = JsonValue(50);
+                        JsonValue ar = bg_call("getaddresstxs", ap);
+                        const auto& ao = ar.as_object();
+                        snap.active_bal = ao.at("balance").as_string();
+                        snap.active_imm = ao.at("immature_balance").as_string();
+                        snap.active_nonce = ao.at("nonce").as_int();
+                        const auto& arr = ao.at("transactions").as_array();
+                        snap.txs.reserve(arr.size());
+                        for (const auto& t : arr) snap.txs.push_back(t.as_object());
+                        snap.txs_updated = true;
+                    } else {
+                        JsonObject bp;
+                        bp["address"] = JsonValue(active_addr);
+                        JsonValue br = bg_call("getbalance", bp);
+                        const auto& bo = br.as_object();
+                        snap.active_bal = bo.at("balance").as_string();
+                        snap.active_imm = bo.at("immature_balance").as_string();
+                        snap.active_nonce = bo.at("nonce").as_int();
+                    }
+                }
+
+                if (!send_from_addr.empty()) {
+                    snap.has_cc = true;
+                    JsonObject bp;
+                    bp["address"] = JsonValue(send_from_addr);
+                    JsonValue br = bg_call("getbalance", bp);
+                    const auto& bo = br.as_object();
+                    snap.cc_bal = bo.at("balance").as_string();
+                    snap.cc_imm = bo.at("immature_balance").as_string();
+                    snap.cc_nonce = bo.at("nonce").as_int();
+                }
+
+                if (nw_visible) {
+                    snap.has_nw = true;
+                    snap.net_info = bg_call("getnetworkinfo").as_object();
+                    snap.peers = bg_call("getpeerinfo").as_array();
+                }
+                snap.ok = true;
+            } catch (const std::exception& e) {
+                snap.err = e.what();
+            }
+
+            if (shutting_down_.load()) {
+                refresh_in_flight_.store(false);
+                return;
+            }
+
+            QMetaObject::invokeMethod(this, [this, snap = std::move(snap), is_embedded, active_addr, cur_net, cur_unit]() {
+                refresh_in_flight_.store(false);
+                if (shutting_down_.load()) return;
+
+                if (!snap.ok) {
+                    sync_bar_->setRange(0, 100);
+                    sync_bar_->setValue(0);
+                    status_label_->setText(QString::fromStdString(std::string("Disconnected: ") + snap.err));
+                    return;
+                }
+
+                const auto& o = snap.chain_info;
+                std::string status =
+                    (is_embedded ? "Embedded | " : "RPC | ") +
+                    o.at("network").as_string() +
+                    " | Height: " + std::to_string(o.at("height").as_int()) +
+                    " | Diff: " + o.at("difficulty_prefix").as_string() +
+                    " | Peers: " + std::to_string(o.at("peer_count").as_int()) +
+                    " | Mempool: " + std::to_string(o.at("mempool_size").as_int());
+                bool is_sync = o.at("syncing").as_bool();
+                sync_bar_->setRange(0, is_sync ? 0 : 100);
+                if (!is_sync) sync_bar_->setValue(100);
+                status_label_->setText(QString::fromStdString(status));
+
+                if (!snap.qr_fee.empty()) {
+                    qr_fee_edit_->setText(QString::fromStdString(snap.qr_fee));
+                }
+
+                cached_total_ = snap.total_wallet;
+                total_lbl_->setText(format_qp_amount(cached_total_));
+
+                if (snap.has_active) {
+                    try {
+                        cached_spendable_ = Decimal::parse(snap.active_bal);
+                        cached_immature_ = Decimal::parse(snap.active_imm);
+                    } catch (...) {}
+                    spendable_lbl_->setText(format_qp_amount(cached_spendable_));
+                    immature_lbl_->setText(format_qp_amount(cached_immature_));
+                    nonce_lbl_->setText(QString::number(snap.active_nonce));
+
+                    if (snap.txs_updated) {
+                        if (cached_pickaxe_icon_.isNull()) {
+                            cached_pickaxe_icon_ = create_pickaxe_icon();
+                        }
+                        recent_tx_cache_ = snap.txs;
+                        recent_tx_table_->setUpdatesEnabled(false);
+                        recent_tx_table_->setRowCount(static_cast<int>(snap.txs.size()));
+                        for (int i = 0; i < static_cast<int>(snap.txs.size()); ++i) {
+                            const auto& to = snap.txs[i];
+                            std::string dir = to.at("direction").as_string();
+                            std::string cp = (dir == "send") ? to.at("to").as_string() : to.at("from").as_string();
+                            auto* dir_item = new QTableWidgetItem(QString::fromStdString(dir));
+                            if (dir == "coinbase") {
+                                dir_item->setIcon(cached_pickaxe_icon_);
+                            }
+                            recent_tx_table_->setItem(i, 0, dir_item);
+                            recent_tx_table_->setItem(i, 1, new QTableWidgetItem(format_qp_amount_str(to.at("amount").as_string())));
+                            recent_tx_table_->setItem(i, 2, new QTableWidgetItem(QString::number(to.at("confirmations").as_int())));
+                            recent_tx_table_->setItem(i, 3, new QTableWidgetItem(QString::number(to.at("block_height").as_int())));
+                            recent_tx_table_->setItem(i, 4, new QTableWidgetItem(QString::fromStdString(cp)));
+                            recent_tx_table_->setItem(i, 5, new QTableWidgetItem(QString::fromStdString(to.at("tx_id").as_string())));
+                        }
+                        recent_tx_table_->setUpdatesEnabled(true);
+                    }
+                }
+
+                if (snap.has_cc) {
+                    try {
+                        cached_cc_spendable_ = Decimal::parse(snap.cc_bal);
+                        cached_cc_immature_ = Decimal::parse(snap.cc_imm);
+                    } catch (...) {}
+                    cc_spendable_lbl_->setText(format_qp_amount(cached_cc_spendable_));
+                    cc_immature_lbl_->setText(format_qp_amount(cached_cc_immature_));
+                    cc_nonce_lbl_->setText(QString::number(snap.cc_nonce));
+                }
+
+                last_ui_height_ = o.at("height").as_int();
+                last_ui_mempool_ = o.at("mempool_size").as_int();
+                last_ui_active_addr_ = active_addr;
+                last_ui_net_ = cur_net;
+                last_ui_unit_ = cur_unit;
+
+                if (snap.has_nw && node_win_ && node_win_->isVisible()) {
+                    const auto& no = snap.net_info;
+                    std::string ddir = no.at("data_dir").as_string();
+                    nw_client_ver_->setText(QString::fromStdString(no.at("client_version").as_string()));
+                    nw_user_agent_->setText(QString::fromStdString(no.at("user_agent").as_string()));
+                    nw_data_dir_->setText(QString::fromStdString(ddir.empty() ? "(in-memory)" : ddir));
+                    nw_blocks_dir_->setText(QString::fromStdString(ddir.empty() ? "(in-memory)" : (ddir + "/blocks")));
+                    int64_t st_ts = o.at("startup_time").as_int();
+                    nw_startup_time_->setText(st_ts > 0 ? QDateTime::fromSecsSinceEpoch(st_ts).toString(Qt::ISODate) : "-");
+
+                    nw_conns_->setText(QString::number(o.at("peer_count").as_int()));
+                    nw_local_addr_->setText(QString::fromStdString(no.at("listen_addr").as_string() + ":" + std::to_string(no.at("p2p_port").as_int())));
+                    nw_height_->setText(QString::number(o.at("height").as_int()));
+                    int64_t lb_ts = o.at("last_block_time").as_int();
+                    nw_last_blk_time_->setText(lb_ts > 0 ? QDateTime::fromSecsSinceEpoch(lb_ts).toString(Qt::ISODate) : "-");
+                    nw_mp_txs_->setText(QString::number(o.at("mempool_size").as_int()));
+                    nw_mp_mem_->setText(format_bytes_human(static_cast<uint64_t>(o.at("mempool_bytes").as_int())));
+                    nw_bytes_sent_->setText(format_bytes_human(static_cast<uint64_t>(o.at("bytes_sent").as_int())));
+                    nw_bytes_recv_->setText(format_bytes_human(static_cast<uint64_t>(o.at("bytes_recv").as_int())));
+
+                    const auto& parr = snap.peers;
+                    nw_peers_table_->setRowCount(static_cast<int>(parr.size()));
+                    for (int i = 0; i < static_cast<int>(parr.size()); ++i) {
+                        const auto& po = parr[i].as_object();
+                        nw_peers_table_->setItem(i, 0, new QTableWidgetItem(QString::number(po.at("id").as_int())));
+                        nw_peers_table_->setItem(i, 1, new QTableWidgetItem(QString::fromStdString(po.at("endpoint").as_string())));
+                        nw_peers_table_->setItem(i, 2, new QTableWidgetItem(QString::number(po.at("height").as_int())));
+                        nw_peers_table_->setItem(i, 3, new QTableWidgetItem(QString::number(po.at("ping_ms").as_int())));
+                        nw_peers_table_->setItem(i, 4, new QTableWidgetItem(po.at("inbound").as_bool() ? "Inbound" : "Outbound"));
+                        nw_peers_table_->setItem(i, 5, new QTableWidgetItem(QString::number(po.at("misbehavior_score").as_int())));
+                    }
+                }
+            }, Qt::QueuedConnection);
+        }).detach();
     }
 };
 
