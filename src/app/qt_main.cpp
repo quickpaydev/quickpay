@@ -2065,9 +2065,11 @@ private:
         left_lay->addLayout(lf);
 
         auto* gen_row = new QHBoxLayout();
+        auto* gen_qr_btn = new QPushButton("Generate");
         auto* save_qr_btn = new QPushButton("Save (.bmp)");
         auto* copy_qr_btn = new QPushButton("Copy QPQR");
         auto* clear_qr_btn = new QPushButton("Clear");
+        gen_row->addWidget(gen_qr_btn);
         gen_row->addWidget(save_qr_btn);
         gen_row->addWidget(copy_qr_btn);
         gen_row->addWidget(clear_qr_btn);
@@ -2123,22 +2125,34 @@ private:
         };
 
         auto auto_generate_barcode = [this, clear_barcode_preview]() {
-            if (wallet_locked_) {
-                clear_barcode_preview();
-                return;
-            }
             std::string from_addr = qr_from_combo_->currentData().toString().toStdString();
             const GuiWalletEntry* e = find_wallet_entry(from_addr);
             std::string to_addr = qr_to_edit_->text().trimmed().toStdString();
             std::string amt_str = qr_amt_edit_->text().trimmed().toStdString();
-            if (!e || to_addr.empty() || amt_str.empty() || !is_valid_qkh_address(to_addr)) {
+            if (to_addr.empty() || amt_str.empty()) {
                 clear_barcode_preview();
+                return;
+            }
+            if (wallet_locked_) {
+                clear_barcode_preview();
+                qr_image_lbl_->setText("Wallet is locked.\nUnlock wallet (Settings -> Unlock) to generate Quick Pay Barcode.");
+                return;
+            }
+            if (!e) {
+                clear_barcode_preview();
+                qr_image_lbl_->setText("Select a Payer wallet address.");
+                return;
+            }
+            if (!is_valid_qkh_address(to_addr)) {
+                clear_barcode_preview();
+                qr_image_lbl_->setText("Invalid Recipient QKH address.");
                 return;
             }
             try {
                 Decimal amt = Decimal::parse(amt_str);
                 if (amt.raw() <= 0) {
                     clear_barcode_preview();
+                    qr_image_lbl_->setText("Amount must be greater than 0.");
                     return;
                 }
 
@@ -2152,6 +2166,7 @@ private:
                     amt = amt - fee;
                     if (!amt.is_positive()) {
                         clear_barcode_preview();
+                        qr_image_lbl_->setText("Amount must exceed auto 1-block fee (" + QString::fromStdString(auto_fee) + " QP).");
                         return;
                     }
                 }
@@ -2163,6 +2178,7 @@ private:
                 std::vector<uint8_t> priv_bytes = hex_to_bytes(e->privkey_hex);
                 if (priv_bytes.size() != 32) {
                     clear_barcode_preview();
+                    qr_image_lbl_->setText("Selected Payer key is not a valid 32-byte private key.");
                     return;
                 }
 
@@ -2202,6 +2218,10 @@ private:
             auto_generate_barcode();
         });
 
+        connect(gen_qr_btn, &QPushButton::clicked, this, [this, auto_generate_barcode]() {
+            if (wallet_locked_) ensure_wallet_unlocked();
+            auto_generate_barcode();
+        });
         connect(qr_from_combo_, &QComboBox::currentIndexChanged, this, [auto_generate_barcode](int) {
             auto_generate_barcode();
         });
@@ -2470,9 +2490,11 @@ private:
 
             try {
                 if (!qr_to_edit_->text().trimmed().isEmpty() || !qr_amt_edit_->text().trimmed().isEmpty()) {
+                    std::string from_addr = qr_from_combo_->currentData().toString().toStdString();
+                    const GuiWalletEntry* e = find_wallet_entry(from_addr);
                     JsonObject ep;
                     ep["blocks"] = JsonValue(1);
-                    ep["weight"] = JsonValue(380);
+                    ep["weight"] = JsonValue((e && is_pq_pubkey_hex(e->pubkey_hex)) ? 9800 : 380);
                     qr_fee_edit_->setText(QString::fromStdString(rpc_call("estimatefee", ep).as_object().at("estimated_fee").as_string()));
                 }
             } catch (...) {
