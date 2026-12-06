@@ -12,6 +12,7 @@
 #include "quickpay/chain/merkle.hpp"
 #include "quickpay/chain/state.hpp"
 #include "quickpay/miner/miner_engine.hpp"
+#include "quickpay/storage/block_store.hpp"
 #include "quickpay/wire/tlv_wire.hpp"
 #include "quickpay/chain/transaction.hpp"
 
@@ -445,6 +446,52 @@ static void test_security_penetration_remediations() {
     assert(is_protocol_active("01", 7500, 3));
 }
 
+static void test_qkpk_pack_storage_and_trusted_load() {
+    namespace fs = std::filesystem;
+    fs::path tmp_dir = fs::temp_directory_path() / "quickpay_qkpk_unit_test";
+    std::error_code ec;
+    fs::remove_all(tmp_dir, ec);
+
+    std::vector<uint8_t> sk(32, 0x61);
+    std::string miner = derive_qkh_address(derive_ed25519_public_key(sk));
+    uint64_t t0 = 1764835200ULL;
+
+    QuickPayChain chain("02", DEFAULT_MAX_BLOCK_WEIGHT);
+    Block g = chain.create_genesis(miner, Decimal::parse("100.00000000"), "0", t0);
+    Block b1 = Block::mine("02", "0", 1, g.header.block_hash, t0 + 10,
+                           miner, Decimal::parse("100.00000000"), "0", {});
+    assert(chain.submit_wire_block(b1.serialize_wire()).valid);
+
+    {
+        BlockStore store(tmp_dir.string());
+        store.init();
+        store.save_block_wire(g.header.block_hash, g.serialize_wire());
+        store.save_block_wire(b1.header.block_hash, b1.serialize_wire());
+        store.save_active_chain({g.header.block_hash, b1.header.block_hash});
+    }
+
+    {
+        BlockStore reloaded_store(tmp_dir.string());
+        reloaded_store.init();
+        assert(reloaded_store.has_block(g.header.block_hash));
+        assert(reloaded_store.has_block(b1.header.block_hash));
+        std::vector<std::string> hashes = reloaded_store.load_active_chain();
+        assert(hashes.size() == 2);
+
+        QuickPayChain fast_chain("02", DEFAULT_MAX_BLOCK_WEIGHT);
+        for (const auto& h : hashes) {
+            std::string wire = reloaded_store.load_block_wire(h);
+            ValidationResult res = fast_chain.load_trusted_wire_block(wire);
+            assert(res.valid);
+        }
+        assert(fast_chain.height() == 2);
+        assert(fast_chain.tip().header.block_hash == b1.header.block_hash);
+        assert(fast_chain.immature_balance_of(miner).to_string() == "200.00000000");
+    }
+
+    fs::remove_all(tmp_dir, ec);
+}
+
 int main() {
     test_sha3_256_and_hash256();
     test_decimal_quantization_round_half_up();
@@ -453,6 +500,7 @@ int main() {
     test_halving_diff_adjustment_and_antihack();
     test_qr_payment_protocol_and_bmp();
     test_security_penetration_remediations();
+    test_qkpk_pack_storage_and_trusted_load();
     std::cout << "ALL QUICKPAY UNIT & ASSERT TAMPER TESTS PASSED\n";
     return 0;
 }

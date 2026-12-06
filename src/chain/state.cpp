@@ -485,6 +485,52 @@ ValidationResult QuickPayChain::submit_wire_block(const std::string& wire_bytes)
     return try_connect_or_reorg(block);
 }
 
+ValidationResult QuickPayChain::load_trusted_wire_block(const std::string& wire_bytes) {
+    std::string seg1;
+    std::string seg2;
+    try {
+        auto frames = decode_wire_frame(wire_bytes);
+        seg1 = std::move(frames.first);
+        seg2 = std::move(frames.second);
+    } catch (const std::exception& e) {
+        return ValidationResult::fail(1, std::string("Wire framing error: ") + e.what());
+    }
+
+    Block block;
+    try {
+        TlvMap tlv = decode_tlv_header(seg1, true);
+        block.header = BlockHeader::from_tlv_map(tlv);
+        block.p2p_txs = parse_p2p_txs_json(seg2);
+    } catch (const std::exception& e) {
+        return ValidationResult::fail(2, std::string("Block decode error: ") + e.what());
+    }
+
+    if (block.header.index != blocks_.size()) {
+        return ValidationResult::fail(6, "Trusted block index mismatch");
+    }
+    const std::string expected_prev = blocks_.empty() ? std::string(64, '0') : blocks_.back().header.block_hash;
+    if (block.header.prev_block_hash != expected_prev) {
+        return ValidationResult::fail(6, "Trusted block prev_block_hash mismatch");
+    }
+    auto cp_it = checkpoints_.find(block.header.index);
+    if (cp_it != checkpoints_.end() && cp_it->second != block.header.block_hash) {
+        return ValidationResult::fail(6, "Block hash does not match consensus checkpoint at height " + std::to_string(block.header.index));
+    }
+
+    std::string err;
+    if (!apply_block_to_state(block, net_params_.coinbase_maturity, balances_, nonces_, immature_rewards_, err)) {
+        return ValidationResult::fail(6, err);
+    }
+    uint64_t prev_work = blocks_.empty() ? 0ULL : block_index_.at(blocks_.back().header.block_hash).cumulative_work;
+    uint64_t new_work = prev_work + block_work(block);
+    block_index_[block.header.block_hash] = {block, new_work};
+    blocks_.push_back(block);
+    for (const auto& tx : block.p2p_txs) {
+        tx_height_index_[tx.tx_id()] = block.header.index;
+    }
+    return ValidationResult::ok(false, {}, block.p2p_txs);
+}
+
 ValidationResult QuickPayChain::submit_block(const Block& block) {
     std::string seg1;
     std::string seg2;

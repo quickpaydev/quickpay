@@ -60,14 +60,23 @@ void QuickPayNode::load_from_store() {
     if (config_.data_dir.empty()) return;
     store_.init();
     std::vector<std::string> hashes = store_.load_active_chain();
-    for (const auto& h : hashes) {
+    store_.migrate_legacy_blocks(hashes);
+    const size_t full_verify_tail = 20;
+    const size_t fast_cutoff = (hashes.size() > full_verify_tail) ? (hashes.size() - full_verify_tail) : 0;
+    for (size_t i = 0; i < hashes.size(); ++i) {
+        const std::string& h = hashes[i];
         if (!store_.has_block(h)) {
             throw std::runtime_error("Corrupt block store: missing block " + h);
         }
         std::string wire = store_.load_block_wire(h);
-        ValidationResult res = chain_.submit_wire_block(wire);
+        ValidationResult res = (i < fast_cutoff)
+            ? chain_.load_trusted_wire_block(wire)
+            : chain_.submit_wire_block(wire);
         if (!res.valid) {
             throw std::runtime_error("Corrupt block store at " + h + ": " + res.reason);
+        }
+        if (chain_.empty() || chain_.tip().header.block_hash != h) {
+            throw std::runtime_error("Corrupt block store hash mismatch at " + h);
         }
     }
 }

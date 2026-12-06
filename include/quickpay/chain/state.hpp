@@ -50,6 +50,7 @@ public:
 
     ValidationResult validate_wire_block(const std::string& wire_bytes) const;
     ValidationResult submit_wire_block(const std::string& wire_bytes);
+    ValidationResult load_trusted_wire_block(const std::string& wire_bytes);
     ValidationResult submit_block(const Block& block);
 
     Block create_genesis(const std::string& miner,
