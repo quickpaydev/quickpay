@@ -662,11 +662,13 @@ private:
     QComboBox* send_target_combo_ = nullptr;
     QLabel* send_fee_rate_lbl_ = nullptr;
     QLineEdit* send_fee_edit_ = nullptr;
+    QCheckBox* send_deduct_fee_chk_ = nullptr;
 
     QComboBox* qr_from_combo_ = nullptr;
     QLineEdit* qr_to_edit_ = nullptr;
     QLineEdit* qr_amt_edit_ = nullptr;
     QLineEdit* qr_fee_edit_ = nullptr;
+    QCheckBox* qr_deduct_fee_chk_ = nullptr;
     QLabel* qr_image_lbl_ = nullptr;
     QPlainTextEdit* qr_payload_out_ = nullptr;
     QrMatrix last_qr_matrix_;
@@ -1841,6 +1843,9 @@ private:
         fee_row->addWidget(send_fee_edit_, 1);
         fee_row->addWidget(est_btn);
 
+        send_deduct_fee_chk_ = new QCheckBox("Deduct fee from amount (pay fee from available coin balance)");
+        send_deduct_fee_chk_->setChecked(true);
+
         auto* send_btn = new QPushButton("Sign & Broadcast Payment");
 
         form->addRow("Pay To:", send_to_edit_);
@@ -1849,6 +1854,7 @@ private:
         form->addRow("Confirmation Target:", send_target_combo_);
         form->addRow("Fee Rate (fee/byte):", send_fee_rate_lbl_);
         form->addRow("Fee (QP):", fee_row);
+        form->addRow("", send_deduct_fee_chk_);
         form->addRow("", send_btn);
         lay->addWidget(pay_box);
         lay->addStretch(1);
@@ -1905,7 +1911,8 @@ private:
                 Decimal bal = Decimal::parse(rpc_call("getbalance", bp).as_object().at("balance").as_string());
                 Decimal fee = Decimal::parse(send_fee_edit_->text().trimmed().toStdString());
                 if (bal <= fee) throw std::runtime_error("Spendable balance does not cover fee");
-                send_amt_edit_->setText(QString::fromStdString((bal - fee).to_string()));
+                Decimal fill_amt = send_deduct_fee_chk_->isChecked() ? bal : (bal - fee);
+                send_amt_edit_->setText(QString::fromStdString(fill_amt.to_string()));
             } catch (const std::exception& e) {
                 QMessageBox::warning(this, "Coin Control", e.what());
             }
@@ -1933,10 +1940,14 @@ private:
                     : static_cast<uint64_t>(bo.at("nonce").as_int());
                 Decimal spendable = Decimal::parse(bo.at("balance").as_string());
 
-                Decimal amt = Decimal::parse(send_amt_edit_->text().trimmed().toStdString());
+                Decimal entered_amt = Decimal::parse(send_amt_edit_->text().trimmed().toStdString());
                 Decimal fee = Decimal::parse(send_fee_edit_->text().trimmed().toStdString());
-                if (!amt.is_positive()) throw std::runtime_error("Amount must be > 0");
+                if (!entered_amt.is_positive()) throw std::runtime_error("Amount must be > 0");
                 if (fee.is_negative()) throw std::runtime_error("Fee cannot be negative");
+                bool deduct_fee = send_deduct_fee_chk_->isChecked() ||
+                    (entered_amt > fee && entered_amt <= spendable && (entered_amt + fee) > spendable);
+                Decimal amt = deduct_fee ? (entered_amt - fee) : entered_amt;
+                if (!amt.is_positive()) throw std::runtime_error("Amount must be greater than fee");
 
                 std::vector<uint8_t> priv_bytes = hex_to_bytes(e->privkey_hex);
                 if (priv_bytes.size() != 32 || bytes_to_hex(derive_ed25519_public_key(priv_bytes)) != e->pubkey_hex) {
@@ -2012,10 +2023,13 @@ private:
         qr_fee_edit_->setPlaceholderText("Auto 1-block fee");
         qr_fee_edit_->setReadOnly(true);
         qr_fee_edit_->setEnabled(false);
+        qr_deduct_fee_chk_ = new QCheckBox("Deduct fee from amount");
+        qr_deduct_fee_chk_->setChecked(true);
         lf->addRow("Payer:", qr_from_combo_);
         lf->addRow("Recipient:", qr_to_edit_);
         lf->addRow("Amount:", qr_amt_edit_);
         lf->addRow("Fee (Auto 1-block):", qr_fee_edit_);
+        lf->addRow("", qr_deduct_fee_chk_);
         left_lay->addLayout(lf);
 
         auto* gen_row = new QHBoxLayout();
@@ -2100,6 +2114,14 @@ private:
                 ep["weight"] = JsonValue(380);
                 std::string auto_fee = rpc_call("estimatefee", ep).as_object().at("estimated_fee").as_string();
                 qr_fee_edit_->setText(QString::fromStdString(auto_fee));
+                Decimal fee = Decimal::parse(auto_fee);
+                if (qr_deduct_fee_chk_->isChecked()) {
+                    amt = amt - fee;
+                    if (!amt.is_positive()) {
+                        clear_barcode_preview();
+                        return;
+                    }
+                }
 
                 JsonObject bp;
                 bp["address"] = JsonValue(e->address);
@@ -2115,7 +2137,7 @@ private:
                 tx.from = e->address;
                 tx.to = to_addr;
                 tx.amount = amt;
-                tx.fee = Decimal::parse(auto_fee);
+                tx.fee = fee;
                 tx.nonce = nonce;
                 tx.script = P2PTxQKH::QR_MUTUAL_SCRIPT;
                 tx.pubkey = e->pubkey_hex;
@@ -2132,6 +2154,9 @@ private:
         };
 
         connect(qr_from_combo_, &QComboBox::currentIndexChanged, this, [auto_generate_barcode](int) {
+            auto_generate_barcode();
+        });
+        connect(qr_deduct_fee_chk_, &QCheckBox::toggled, this, [auto_generate_barcode](bool) {
             auto_generate_barcode();
         });
         connect(qr_to_edit_, &QLineEdit::textChanged, this, [auto_generate_barcode](const QString&) {
