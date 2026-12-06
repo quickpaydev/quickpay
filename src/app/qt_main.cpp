@@ -2187,6 +2187,9 @@ private:
                     qr_image_lbl_->setPixmap(QPixmap());
                     qr_image_lbl_->setText("QPQR-R Quantum Payload Ready\n(Copy / Paste QPQR-R text below)");
                 }
+            } catch (const std::exception& ex) {
+                clear_barcode_preview();
+                qr_image_lbl_->setText(QString::fromStdString(std::string("Barcode Error:\n") + ex.what()));
             } catch (...) {
                 clear_barcode_preview();
             }
