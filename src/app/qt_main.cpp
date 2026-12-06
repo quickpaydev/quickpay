@@ -594,9 +594,25 @@ public:
         connect(net_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
             std::string net_name = net_combo_->currentData().toString().toStdString();
             port_edit_->setText(QString::number(parse_network_name(net_name).default_rpc_port));
+            cached_spendable_ = Decimal();
+            cached_immature_ = Decimal();
+            cached_total_ = Decimal();
+            cached_cc_spendable_ = Decimal();
+            cached_cc_immature_ = Decimal();
+            recent_tx_cache_.clear();
+            if (recent_tx_table_) recent_tx_table_->setRowCount(0);
+            if (nonce_lbl_) nonce_lbl_->setText("0");
+            if (cc_nonce_lbl_) cc_nonce_lbl_->setText("0");
+            if (qr_fee_edit_) qr_fee_edit_->clear();
+            last_ui_height_ = -1;
+            last_ui_mempool_ = -1;
             last_ui_net_.clear();
             update_unit_labels();
-            refresh_all();
+            if (embedded_node_ && !node_op_in_flight_.load()) {
+                toggle_embedded_node();
+            } else {
+                refresh_all();
+            }
         });
         connect(node_toggle_btn_, &QPushButton::clicked, this, [this]() { toggle_embedded_node(); });
         connect(refresh_btn_, &QPushButton::clicked, this, [this]() {
@@ -726,7 +742,9 @@ private:
     std::vector<GuiWalletEntry> wallet_entries_;
     std::vector<JsonObject> recent_tx_cache_;
     std::atomic<bool> refresh_in_flight_{false};
+    std::atomic<bool> node_op_in_flight_{false};
     std::atomic<bool> shutting_down_{false};
+    std::atomic<uint64_t> qr_gen_seq_{0};
     int64_t last_ui_height_ = -1;
     int64_t last_ui_mempool_ = -1;
     std::string last_ui_active_addr_;
@@ -885,60 +903,144 @@ private:
     }
 
     void toggle_embedded_node() {
-        if (embedded_node_) {
-            stop_embedded_node();
-            node_toggle_btn_->setText("Start Node");
-            refresh_all();
+        if (shutting_down_.load() || node_op_in_flight_.exchange(true)) {
             return;
         }
-        try {
-            std::string net_name = net_combo_->currentData().toString().toStdString();
-            NetworkParams np = parse_network_name(net_name);
-            NodeConfig cfg;
-            cfg.network = np.type;
-            cfg.listen_addr = "0.0.0.0";
-            cfg.p2p_port = np.default_p2p_port;
-            cfg.rpc_port = np.default_rpc_port;
-            std::string local_data_dir = "quickpay_qt_data_" + np.name;
-            if (fs::exists(local_data_dir)) {
-                cfg.data_dir = local_data_dir;
-            } else {
-                cfg.data_dir = (QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/data_" + QString::fromStdString(np.name)).toStdString();
-            }
-            cfg.enable_relay = opt_enable_relay_;
-            cfg.max_peers = static_cast<size_t>(std::max(1, opt_max_peers_));
-            cfg.db_cache_mb = static_cast<size_t>(std::max(16, opt_db_cache_mb_));
-            cfg.prune_keep_blocks = opt_prune_enabled_ ? static_cast<size_t>(std::max(10, opt_prune_keep_)) : 0;
-            cfg.enable_rpc = opt_enable_rpc_;
-            if (opt_auto_discover_ && np.type == NetworkType::Testnet) {
-                cfg.seed_peers.emplace_back("s4.natbox.io", static_cast<uint16_t>(11151));
-                cfg.seed_peers.emplace_back("s4.natbox.io", static_cast<uint16_t>(11751));
-            }
-            embedded_node_ = std::make_unique<QuickPayNode>(cfg);
-            embedded_node_->start();
-            if (opt_enable_rpc_) {
-                embedded_rpc_ = std::make_unique<RpcServer>(*embedded_node_, "127.0.0.1", cfg.rpc_port, token_edit_->text().toStdString());
-                embedded_rpc_->start();
-                port_edit_->setText(QString::number(embedded_rpc_->port()));
-            }
-            node_toggle_btn_->setText("Stop Node");
-            refresh_all();
-        } catch (const std::exception& e) {
-            stop_embedded_node();
-            QMessageBox::critical(this, "Node Error", e.what());
+        if (embedded_node_) {
+            node_toggle_btn_->setEnabled(false);
+            node_toggle_btn_->setText("Stopping...");
+            status_label_->setText("Stopping embedded node...");
+            auto rpc = std::move(embedded_rpc_);
+            auto node = std::move(embedded_node_);
+            std::thread([this, rpc = std::move(rpc), node = std::move(node)]() mutable {
+                if (rpc) rpc->stop();
+                if (node) node->stop();
+                rpc.reset();
+                node.reset();
+                if (shutting_down_.load()) {
+                    node_op_in_flight_.store(false);
+                    return;
+                }
+                QMetaObject::invokeMethod(this, [this]() {
+                    node_op_in_flight_.store(false);
+                    if (shutting_down_.load()) return;
+                    node_toggle_btn_->setText("Start Node");
+                    node_toggle_btn_->setEnabled(true);
+                    sync_bar_->setRange(0, 100);
+                    sync_bar_->setValue(0);
+                    status_label_->setText("Embedded node stopped");
+                    refresh_all();
+                }, Qt::QueuedConnection);
+            }).detach();
+            return;
         }
+
+        std::string net_name = net_combo_->currentData().toString().toStdString();
+        std::string rpc_tok = token_edit_->text().toStdString();
+        NetworkParams np = parse_network_name(net_name);
+        NodeConfig cfg;
+        cfg.network = np.type;
+        cfg.listen_addr = "0.0.0.0";
+        cfg.p2p_port = np.default_p2p_port;
+        cfg.rpc_port = np.default_rpc_port;
+        std::string local_data_dir = "quickpay_qt_data_" + np.name;
+        if (fs::exists(local_data_dir)) {
+            cfg.data_dir = local_data_dir;
+        } else {
+            cfg.data_dir = (QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/data_" + QString::fromStdString(np.name)).toStdString();
+        }
+        cfg.enable_relay = opt_enable_relay_;
+        cfg.max_peers = static_cast<size_t>(std::max(1, opt_max_peers_));
+        cfg.db_cache_mb = static_cast<size_t>(std::max(16, opt_db_cache_mb_));
+        cfg.prune_keep_blocks = opt_prune_enabled_ ? static_cast<size_t>(std::max(10, opt_prune_keep_)) : 0;
+        cfg.enable_rpc = opt_enable_rpc_;
+        if (opt_auto_discover_ && np.type == NetworkType::Testnet) {
+            cfg.seed_peers.emplace_back("s4.natbox.io", static_cast<uint16_t>(11151));
+            cfg.seed_peers.emplace_back("s4.natbox.io", static_cast<uint16_t>(11751));
+        }
+
+        node_toggle_btn_->setEnabled(false);
+        node_toggle_btn_->setText("Starting...");
+        status_label_->setText(QString::fromStdString("Starting embedded " + np.name + " node..."));
+        sync_bar_->setRange(0, 0);
+
+        std::thread([this, cfg, rpc_tok, enable_rpc = opt_enable_rpc_]() {
+            std::unique_ptr<QuickPayNode> node;
+            std::unique_ptr<RpcServer> rpc;
+            std::string err;
+            try {
+                node = std::make_unique<QuickPayNode>(cfg);
+                node->start();
+                if (enable_rpc) {
+                    rpc = std::make_unique<RpcServer>(*node, "127.0.0.1", cfg.rpc_port, rpc_tok);
+                    rpc->start();
+                }
+            } catch (const std::exception& e) {
+                err = e.what();
+                if (rpc) rpc->stop();
+                if (node) node->stop();
+                rpc.reset();
+                node.reset();
+            }
+
+            if (shutting_down_.load()) {
+                if (rpc) rpc->stop();
+                if (node) node->stop();
+                node_op_in_flight_.store(false);
+                return;
+            }
+
+            QMetaObject::invokeMethod(this, [this, node = std::move(node), rpc = std::move(rpc), err]() mutable {
+                node_op_in_flight_.store(false);
+                if (shutting_down_.load()) {
+                    if (rpc) rpc->stop();
+                    if (node) node->stop();
+                    return;
+                }
+                if (!err.empty()) {
+                    node_toggle_btn_->setText("Start Node");
+                    node_toggle_btn_->setEnabled(true);
+                    sync_bar_->setRange(0, 100);
+                    sync_bar_->setValue(0);
+                    status_label_->setText("Node start failed");
+                    QMessageBox::critical(this, "Node Error", QString::fromStdString(err));
+                    return;
+                }
+                embedded_node_ = std::move(node);
+                embedded_rpc_ = std::move(rpc);
+                if (embedded_rpc_) {
+                    port_edit_->setText(QString::number(embedded_rpc_->port()));
+                }
+                node_toggle_btn_->setText("Stop Node");
+                node_toggle_btn_->setEnabled(true);
+                refresh_all();
+            }, Qt::QueuedConnection);
+        }).detach();
     }
 
     void auto_connect_or_start() {
-        try {
-            rpc_call("getblockchaininfo");
-            refresh_all();
-            return;
-        } catch (...) {
-        }
-        if (!embedded_node_) {
-            toggle_embedded_node();
-        }
+        const std::string host = host_edit_->text().trimmed().toStdString();
+        const uint16_t port = static_cast<uint16_t>(port_edit_->text().toUInt());
+        const std::string token = token_edit_->text().toStdString();
+        status_label_->setText("Checking local node...");
+        std::thread([this, host, port, token]() {
+            bool connected = false;
+            try {
+                JsonValue resp = RpcClient::call(host, port, "getblockchaininfo", {}, token);
+                if (resp.as_object().at("error").is_null()) {
+                    connected = true;
+                }
+            } catch (...) {}
+            if (shutting_down_.load()) return;
+            QMetaObject::invokeMethod(this, [this, connected]() {
+                if (shutting_down_.load()) return;
+                if (connected) {
+                    refresh_all();
+                } else if (!embedded_node_ && !node_op_in_flight_.load()) {
+                    toggle_embedded_node();
+                }
+            }, Qt::QueuedConnection);
+        }).detach();
     }
 
     void stop_embedded_node() {
@@ -2198,80 +2300,139 @@ private:
             std::string to_addr = qr_to_edit_->text().trimmed().toStdString();
             std::string amt_str = qr_amt_edit_->text().trimmed().toStdString();
             if (to_addr.empty() || amt_str.empty()) {
+                ++qr_gen_seq_;
                 clear_barcode_preview();
                 return;
             }
             if (wallet_locked_) {
+                ++qr_gen_seq_;
                 clear_barcode_preview();
                 qr_image_lbl_->setText("Wallet is locked.\nUnlock wallet (Settings -> Unlock) to generate Quick Pay Barcode.");
                 return;
             }
             if (!e) {
+                ++qr_gen_seq_;
                 clear_barcode_preview();
                 qr_image_lbl_->setText("Select a Payer wallet address.");
                 return;
             }
             if (!is_valid_qkh_address(to_addr)) {
+                ++qr_gen_seq_;
                 clear_barcode_preview();
                 qr_image_lbl_->setText("Invalid Recipient QKH address.");
                 return;
             }
+            Decimal amt;
+            std::vector<uint8_t> priv_bytes;
             try {
-                Decimal amt = Decimal::parse(amt_str);
+                amt = Decimal::parse(amt_str);
                 if (amt.raw() <= 0) {
+                    ++qr_gen_seq_;
                     clear_barcode_preview();
                     qr_image_lbl_->setText("Amount must be greater than 0.");
                     return;
                 }
-
-                JsonObject ep;
-                ep["blocks"] = JsonValue(1);
-                ep["weight"] = JsonValue(is_pq_pubkey_hex(e->pubkey_hex) ? 9800 : 380);
-                std::string auto_fee = rpc_call("estimatefee", ep).as_object().at("estimated_fee").as_string();
-                qr_fee_edit_->setText(QString::fromStdString(auto_fee));
-                Decimal fee = Decimal::parse(auto_fee);
-                if (qr_deduct_fee_chk_->isChecked()) {
-                    amt = amt - fee;
-                    if (!amt.is_positive()) {
-                        clear_barcode_preview();
-                        qr_image_lbl_->setText("Amount must exceed auto 1-block fee (" + QString::fromStdString(auto_fee) + " QP).");
-                        return;
-                    }
-                }
-
-                JsonObject bp;
-                bp["address"] = JsonValue(e->address);
-                uint64_t nonce = static_cast<uint64_t>(rpc_call("getbalance", bp).as_object().at("nonce").as_int());
-
-                std::vector<uint8_t> priv_bytes = hex_to_bytes(e->privkey_hex);
+                priv_bytes = hex_to_bytes(e->privkey_hex);
                 if (priv_bytes.size() != 32) {
+                    ++qr_gen_seq_;
                     clear_barcode_preview();
                     qr_image_lbl_->setText("Selected Payer key is not a valid 32-byte private key.");
                     return;
                 }
-
-                P2PTxQKH tx;
-                tx.from = e->address;
-                tx.to = to_addr;
-                tx.amount = amt;
-                tx.fee = fee;
-                tx.nonce = nonce;
-                tx.script = P2PTxQKH::QR_MUTUAL_SCRIPT;
-                tx.pubkey = e->pubkey_hex;
-                tx.sign(priv_bytes);
-
-                std::string payload = tx.to_qr_payload();
-                std::string barcode_payload = tx.to_qr_barcode_string();
-                last_qr_payload_ = QString::fromStdString(payload);
-                qr_payload_out_->setPlainText(last_qr_payload_);
-                last_qr_matrix_ = encode_qr_byte_mode(barcode_payload);
-                qr_image_lbl_->setPixmap(qr_matrix_to_pixmap(last_qr_matrix_, 240));
             } catch (const std::exception& ex) {
+                ++qr_gen_seq_;
                 clear_barcode_preview();
                 qr_image_lbl_->setText(QString::fromStdString(std::string("Barcode Error:\n") + ex.what()));
-            } catch (...) {
-                clear_barcode_preview();
+                return;
             }
+
+            const uint64_t seq = ++qr_gen_seq_;
+            const std::string host = host_edit_->text().trimmed().toStdString();
+            const uint16_t port = static_cast<uint16_t>(port_edit_->text().toUInt());
+            const std::string token = token_edit_->text().toStdString();
+            const std::string from_a = e->address;
+            const std::string pub_hex = e->pubkey_hex;
+            const bool deduct = qr_deduct_fee_chk_->isChecked();
+            const std::string m_sym = main_unit_sym().toStdString();
+            qr_image_lbl_->setPixmap(QPixmap());
+            qr_image_lbl_->setText("Generating Quick Pay Barcode...");
+
+            std::thread([this, seq, host, port, token, from_a, to_addr, pub_hex, priv_bytes = std::move(priv_bytes),
+                         amt, deduct, m_sym, clear_barcode_preview]() mutable {
+                struct QrResult {
+                    bool ok = false;
+                    std::string err;
+                    std::string auto_fee;
+                    std::string payload;
+                    QrMatrix matrix;
+                };
+                QrResult res;
+                try {
+                    auto bg_call = [&](const std::string& m, const JsonObject& p) -> JsonValue {
+                        JsonValue resp = RpcClient::call(host, port, m, p, token);
+                        const auto& obj = resp.as_object();
+                        if (!obj.at("error").is_null()) {
+                            throw std::runtime_error(obj.at("error").dump_canonical());
+                        }
+                        return obj.at("result");
+                    };
+
+                    JsonObject ep;
+                    ep["blocks"] = JsonValue(1);
+                    ep["weight"] = JsonValue(is_pq_pubkey_hex(pub_hex) ? 9800 : 380);
+                    JsonValue er = bg_call("estimatefee", ep);
+                    res.auto_fee = er.as_object().at("estimated_fee").as_string();
+                    Decimal fee = Decimal::parse(res.auto_fee);
+                    if (deduct) {
+                        amt = amt - fee;
+                        if (!amt.is_positive()) {
+                            throw std::runtime_error("Amount must exceed auto 1-block fee (" + res.auto_fee + " " + m_sym + ").");
+                        }
+                    }
+
+                    JsonObject bp;
+                    bp["address"] = JsonValue(from_a);
+                    JsonValue br = bg_call("getbalance", bp);
+                    uint64_t nonce = static_cast<uint64_t>(br.as_object().at("nonce").as_int());
+
+                    P2PTxQKH tx;
+                    tx.from = from_a;
+                    tx.to = to_addr;
+                    tx.amount = amt;
+                    tx.fee = fee;
+                    tx.nonce = nonce;
+                    tx.script = P2PTxQKH::QR_MUTUAL_SCRIPT;
+                    tx.pubkey = pub_hex;
+                    tx.sign(priv_bytes);
+
+                    res.payload = tx.to_qr_payload();
+                    std::string barcode_payload = tx.to_qr_barcode_string();
+                    res.matrix = encode_qr_byte_mode(barcode_payload);
+                    res.ok = true;
+                } catch (const std::exception& ex) {
+                    res.err = ex.what();
+                } catch (...) {
+                    res.err = "Failed to generate barcode";
+                }
+
+                if (shutting_down_.load() || seq != qr_gen_seq_.load()) return;
+
+                QMetaObject::invokeMethod(this, [this, seq, res = std::move(res), clear_barcode_preview]() {
+                    if (shutting_down_.load() || seq != qr_gen_seq_.load()) return;
+                    if (!res.auto_fee.empty()) {
+                        qr_fee_edit_->setText(QString::fromStdString(res.auto_fee));
+                    }
+                    if (!res.ok) {
+                        clear_barcode_preview();
+                        qr_image_lbl_->setText(QString::fromStdString(res.err));
+                        return;
+                    }
+                    last_qr_payload_ = QString::fromStdString(res.payload);
+                    qr_payload_out_->setPlainText(last_qr_payload_);
+                    last_qr_matrix_ = res.matrix;
+                    qr_image_lbl_->setPixmap(qr_matrix_to_pixmap(last_qr_matrix_, 240));
+                }, Qt::QueuedConnection);
+            }).detach();
         };
 
         auto* qr_debounce = new QTimer(this);
@@ -2689,6 +2850,14 @@ private:
                 }
 
                 const auto& o = snap.chain_info;
+                const std::string node_net = o.at("network").as_string();
+                if (node_net != cur_net) {
+                    sync_bar_->setRange(0, 100);
+                    sync_bar_->setValue(0);
+                    status_label_->setText(QString::fromStdString(
+                        "Network mismatch (node is " + node_net + ", selected is " + cur_net + ")"));
+                    return;
+                }
                 std::string status =
                     (is_embedded ? "Embedded | " : "RPC | ") +
                     o.at("network").as_string() +
