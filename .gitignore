@@ -12,6 +12,13 @@ dist/
 *.dat
 *.bmp
 quickpay_wallet.json
+*wallet*.json
+dont_access/
+.env
+*.pem
+*.key
+quickpay_qt_data_*/
+data_*/
 .vs/
 .vscode/
 CMakeUserPresets.json
