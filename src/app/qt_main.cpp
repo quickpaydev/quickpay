@@ -2075,6 +2075,7 @@ private:
 
         qr_image_lbl_ = new QLabel("Quick Pay Barcode Preview");
         qr_image_lbl_->setAlignment(Qt::AlignCenter);
+        qr_image_lbl_->setWordWrap(true);
         qr_image_lbl_->setMinimumSize(220, 220);
         left_lay->addWidget(qr_image_lbl_);
 
@@ -2160,7 +2161,7 @@ private:
                 uint64_t nonce = static_cast<uint64_t>(rpc_call("getbalance", bp).as_object().at("nonce").as_int());
 
                 std::vector<uint8_t> priv_bytes = hex_to_bytes(e->privkey_hex);
-                if (!gui_verify_priv_matches_pub(priv_bytes, e->pubkey_hex)) {
+                if (priv_bytes.size() != 32) {
                     clear_barcode_preview();
                     return;
                 }
@@ -2191,17 +2192,24 @@ private:
             }
         };
 
+        auto* qr_debounce = new QTimer(this);
+        qr_debounce->setSingleShot(true);
+        qr_debounce->setInterval(400);
+        connect(qr_debounce, &QTimer::timeout, this, [auto_generate_barcode]() {
+            auto_generate_barcode();
+        });
+
         connect(qr_from_combo_, &QComboBox::currentIndexChanged, this, [auto_generate_barcode](int) {
             auto_generate_barcode();
         });
         connect(qr_deduct_fee_chk_, &QCheckBox::toggled, this, [auto_generate_barcode](bool) {
             auto_generate_barcode();
         });
-        connect(qr_to_edit_, &QLineEdit::textChanged, this, [auto_generate_barcode](const QString&) {
-            auto_generate_barcode();
+        connect(qr_to_edit_, &QLineEdit::textChanged, this, [qr_debounce](const QString&) {
+            qr_debounce->start();
         });
-        connect(qr_amt_edit_, &QLineEdit::textChanged, this, [auto_generate_barcode](const QString&) {
-            auto_generate_barcode();
+        connect(qr_amt_edit_, &QLineEdit::textChanged, this, [qr_debounce](const QString&) {
+            qr_debounce->start();
         });
         connect(clear_qr_btn, &QPushButton::clicked, this, [this, clear_barcode_preview]() {
             qr_to_edit_->clear();
