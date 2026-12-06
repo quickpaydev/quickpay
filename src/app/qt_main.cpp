@@ -795,11 +795,23 @@ private:
         }
     }
 
+    bool is_mainnet_net() const {
+        return net_combo_ && net_combo_->currentData().toString() == "mainnet";
+    }
+
+    QString main_unit_sym() const {
+        return is_mainnet_net() ? QString("QPC") : QString("QP");
+    }
+
+    QString sub_unit_sym() const {
+        return is_mainnet_net() ? QString("QPCu") : QString("QPu");
+    }
+
     QString format_qp_amount(const Decimal& d) const {
-        if (opt_unit_ == "uQP") {
-            return QString::number(d.raw()) + " uQP";
+        if (opt_unit_ == "sub" || opt_unit_ == "uQP" || opt_unit_ == "QPu" || opt_unit_ == "QPCu") {
+            return QString::number(d.raw()) + " " + sub_unit_sym();
         }
-        return QString::fromStdString(d.to_string() + " QP");
+        return QString::fromStdString(d.to_string()) + " " + main_unit_sym();
     }
 
     QString format_qp_amount_str(const std::string& s) const {
@@ -960,7 +972,7 @@ private:
                 "  - Proof of Work: QP-Hash256 (Double-SHA3-256)\n"
                 "  - Difficulty   : Deterministic Q16 ASERT per-block target adjustment\n"
                 "  - State Model  : Account-based QKH addresses with sequential nonces\n"
-                "  - Precision    : Decimal8 (1 QP = 100,000,000 uQP)\n"
+                "  - Precision    : Decimal8 (Mainnet: 1 QPC = 100,000,000 QPCu | Testnet: 1 QP = 100,000,000 QPu)\n"
                 "  - Barcode Pay  : QPQR1 mutual signature (Payer -> Recipient counter-sign)\n"
                 "  - P2P Gossip   : Auto-seed + GETADDR/ADDR + pipelined IBD & orphan walk-back");
         });
@@ -1034,9 +1046,10 @@ private:
         auto* disp_pg = new QWidget();
         auto* disp_f = new QFormLayout(disp_pg);
         auto* unit_combo = new QComboBox();
-        unit_combo->addItem("QP (1.00000000)", QString("QP"));
-        unit_combo->addItem("uQP (smallest unit: 0.00000001 QP)", QString("uQP"));
-        unit_combo->setCurrentIndex(opt_unit_ == "uQP" ? 1 : 0);
+        unit_combo->addItem(main_unit_sym() + " (1.00000000)", QString("main"));
+        unit_combo->addItem(sub_unit_sym() + " (smallest unit: 0.00000001 " + main_unit_sym() + ")", QString("sub"));
+        bool is_sub = (opt_unit_ == "sub" || opt_unit_ == "uQP" || opt_unit_ == "QPu" || opt_unit_ == "QPCu");
+        unit_combo->setCurrentIndex(is_sub ? 1 : 0);
         disp_f->addRow("Unit to show amounts in:", unit_combo);
         o_tabs->addTab(disp_pg, "Display");
 
@@ -1905,7 +1918,8 @@ private:
                 Decimal min_total = Decimal::from_raw(min_fpw * est_weight);
 
                 send_fee_rate_lbl_->setText(QString::fromStdString(
-                    "Rate: " + std::to_string(fpw_uqp) + " uQP/byte | Min threshold: " + min_total.to_string() + " QP"));
+                    "Rate: " + std::to_string(fpw_uqp) + " " + sub_unit_sym().toStdString() + "/byte | Min threshold: " +
+                    min_total.to_string() + " " + main_unit_sym().toStdString()));
                 if (send_fee_mode_combo_->currentData().toString() == "auto") {
                     send_fee_edit_->setText(QString::fromStdString(est));
                 }
@@ -1998,8 +2012,10 @@ private:
                 } catch (...) {}
                 Decimal min_required = Decimal::from_raw(min_fpw * static_cast<int64_t>(tx.weight()));
                 if (fee < min_required) {
-                    throw std::runtime_error("Fee " + fee.to_string() + " QP is below minimum network threshold " +
-                                             min_required.to_string() + " QP (" + std::to_string(min_fpw) + " uQP/byte)");
+                    throw std::runtime_error("Fee " + fee.to_string() + " " + main_unit_sym().toStdString() +
+                                             " is below minimum network threshold " + min_required.to_string() + " " +
+                                             main_unit_sym().toStdString() + " (" + std::to_string(min_fpw) + " " +
+                                             sub_unit_sym().toStdString() + "/byte)");
                 }
 
                 Decimal total_debit = amt + fee;

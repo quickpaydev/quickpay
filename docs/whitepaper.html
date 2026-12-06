@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>QuickPay Chain: A Peer-to-Peer Cryptographic Adaptation of QRIS via Hybrid TLV–JSON Framing and Double-SHA3 Proof-of-Work</title>
+<title>QuickPay Chain: A Post-Quantum Peer-to-Peer Cryptographic Adaptation of QRIS via Hybrid TLV–JSON Framing and Double-SHA3 Proof-of-Work</title>
 <style>
   @page {
     size: A4;
@@ -139,9 +139,9 @@
 <body>
 
 <header>
-  <h1 class="title">QuickPay Chain: A Peer-to-Peer Cryptographic Adaptation of QRIS via Hybrid TLV–JSON Framing and Double-SHA3 Proof-of-Work</h1>
+  <h1 class="title">QuickPay Chain: A Post-Quantum Peer-to-Peer Cryptographic Adaptation of QRIS via Hybrid TLV–JSON Framing and Double-SHA3 Proof-of-Work</h1>
   <div class="authors">QuickPay Chain Research Group</div>
-  <div class="meta">Protocol Specification QKH-TLV-3S v1.2.0 &bull; December 5, 2026</div>
+  <div class="meta">Protocol Specification QKH-TLV-3S v1.3.0 &bull; December 6, 2026</div>
 </header>
 
 <div class="abstract">
@@ -150,7 +150,7 @@
     The Quick Response Code Indonesian Standard (QRIS)—developed by banking authorities and payment-system operators—demonstrated that compact Tag–Length–Value (TLV) structured payloads can unify merchant and peer-to-peer retail payments across heterogeneous financial institutions. However, traditional QRIS rails remain fundamentally reliant on centralized clearing houses, custodial bank ledgers, and institutional trust to prevent double-spending and reconcile balances. What is needed is an electronic payment architecture that preserves the deterministic clarity and compact TLV framing of banking QRIS payloads while replacing trusted financial intermediaries with cryptographic proof.
   </p>
   <p>
-    We propose <strong>QuickPay Chain</strong>, a from-scratch C++20 peer-to-peer payment protocol built upon the <strong>QKH-TLV-3S</strong> block format. QuickPay adapts bank-style TLV metadata into a two-segment length-prefixed wire envelope paired with a canonical JSON transaction payload. All cryptographic commitments—transaction identifiers, distinct coinbase transaction identifiers, transaction-list hashes, Merkle commitment trees, and Proof-of-Work (PoW) block seals—are computed uniformly via iterated Double-SHA3-256 (<code>QP-Hash256</code>), while transaction authorization is enforced with pure <strong>Ed25519-QP</strong> (<code>QP-Ed25519-SHA3</code>) asymmetric signatures and a two-party <strong>Quick Pay Barcode</strong> (<code>QPQR1:</code>) mutual counter-signature protocol. Account balances and fees are governed by exact 8-decimal fixed-point arithmetic (<code>Decimal8</code>, <code>ROUND_HALF_UP</code>), while consensus security is enforced through sequential account nonces, coinbase maturity delays, exponential ASERT difficulty adjustment, Median-Time-Past (<code>MTP-11</code>) timestamp bounds, bounded reorg depth, and checkpoints.
+    We propose <strong>QuickPay Chain</strong>, a from-scratch C++20 peer-to-peer payment protocol built upon the <strong>QKH-TLV-3S</strong> block format. QuickPay adapts bank-style TLV metadata into a two-segment length-prefixed wire envelope paired with a canonical JSON transaction payload. All cryptographic commitments—transaction identifiers, distinct coinbase transaction identifiers, transaction-list hashes, Merkle commitment trees, and Proof-of-Work (PoW) block seals—are computed uniformly via iterated Double-SHA3-256 (<code>QP-Hash256</code>). Transaction authorization is enforced using QuickPay's pure hash-based post-quantum signature scheme <strong>QP-PQ-SHA3</strong> (<code>0x03</code>, WOTS+ with a 128-leaf SHA3-256 Merkle tree), alongside the quantum-upgraded two-party <strong>Quick Pay Barcode</strong> (<code>QPQR-R:</code>) mutual counter-signature protocol. Account balances and fees are governed by exact 8-decimal fixed-point arithmetic (<code>Decimal8</code>, <code>ROUND_HALF_UP</code>) denominated in <strong>QPC</strong> / <strong>QPCu</strong> on Mainnet and <strong>QP</strong> / <strong>QPu</strong> on Testnet, while consensus security is enforced through sequential account nonces, coinbase maturity delays, exponential ASERT difficulty adjustment, Median-Time-Past (<code>MTP-11</code>) timestamp bounds, bounded reorg depth, and checkpoints.
   </p>
 </div>
 
@@ -162,25 +162,30 @@
   QuickPay Chain re-imagines this payment-rail philosophy as an open, permissionless ledger. Rather than inheriting legacy UTXO binary layouts or floating-point accounting, QuickPay separates block metadata (a strict 13-tag TLV header envelope) from peer-to-peer value transfers (a canonical JSON array of signed <code>P2PTxQKH</code> objects), anchored by a decentralized Proof-of-Work consensus engine and a native Qt Core Wallet.
 </p>
 
-<h2>2. Transactions, Ed25519-QP, and Quick Pay Barcode (QPQR1)</h2>
+<h2>2. Transactions, QP-PQ-SHA3 Post-Quantum Signatures, and Quick Pay Barcode (QPQR-R)</h2>
 <p>
-  QuickPay Chain models participant ownership through Base58-encoded <strong>QKH addresses</strong> prefixed with <code>Qh</code>, derived deterministically from 33-byte <code>0x02</code>-prefixed compressed Ed25519 public keys via <code>QP-Hash256</code>. State transitions operate on an explicit account-nonce model: each sender maintains a spendable balance, an immature mining-reward balance, and a monotonically increasing sequence counter (<code>nonce</code>).
+  QuickPay Chain models participant ownership through Base58Check-encoded <strong>QKH addresses</strong> prefixed with <code>Qh</code> (version byte <code>0x11</code>), derived deterministically from 33-byte public keys via <code>QP-Hash256</code>. Following the quantum-resistance upgrade, active accounts use 33-byte <code>0x03</code>-prefixed <strong>QP-PQ-SHA3</strong> Merkle-root public keys (replacing legacy <code>0x02</code> Ed25519-QP keys). State transitions operate on an explicit account-nonce model: each sender maintains a spendable balance, an immature mining-reward balance, and a monotonically increasing sequence counter (<code>nonce</code>).
 </p>
 <p>
-  To guarantee byte-identical serialization across independent nodes, every <code>P2PTxQKH</code> transaction contains eight fields (<code>amount</code>, <code>fee</code>, <code>from</code>, <code>nonce</code>, <code>pubkey</code>, <code>script</code>, <code>sig</code>, <code>to</code>) serialized as canonical JSON with lexicographically sorted keys and compact separators (<code>","</code> and <code>":"</code>, zero whitespace). Monetary values are quantized to 8 decimal places (10<sup>&minus;8</sup>, where <code>1 uQP = 0.00000001 QP</code>) using <code>ROUND_HALF_UP</code> and emitted as fixed-point strings (e.g., <code>"12.50000000"</code>).
+  To guarantee byte-identical serialization across independent nodes, every <code>P2PTxQKH</code> transaction contains eight fields (<code>amount</code>, <code>fee</code>, <code>from</code>, <code>nonce</code>, <code>pubkey</code>, <code>script</code>, <code>sig</code>, <code>to</code>) serialized as canonical JSON with lexicographically sorted keys and compact separators (<code>","</code> and <code>":"</code>, zero whitespace). Monetary values are quantized to 8 decimal places (10<sup>&minus;8</sup>) using <code>ROUND_HALF_UP</code> and emitted as fixed-point strings (e.g., <code>"12.50000000"</code>). On Mainnet (<code>"00"</code>), the currency unit is <strong>QPC</strong> and its smallest unit is <strong>QPCu</strong> (<code>1 QPCu = 0.00000001 QPC</code>); on Testnet (<code>"01"</code>) and Regtest (<code>"02"</code>), the unit is <strong>QP</strong> and its smallest unit is <strong>QPu</strong> (<code>1 QPu = 0.00000001 QP</code>).
 </p>
 <div class="eq">
   signing_payload = CanonicalJSON(tx \ {sig}) &nbsp;&nbsp;|&nbsp;&nbsp; tx_id = QP-Hash256(CanonicalJSON(tx))
 </div>
 <p>
-  Transaction authorization uses <strong>Ed25519-QP</strong> (<code>QP-Ed25519-SHA3</code>), an Edwards25519 signature scheme instantiated with QuickPay's <code>keccak_f1600</code> SHA3-512 digest, producing 128-character lowercase hexadecimal signatures verified via <code>[s]B == R + [k]A</code>. Both mempool admission and block validation enforce cryptographic binding between <code>tx.pubkey</code> and <code>tx.from</code>.
+  Transaction authorization uses <strong>QP-PQ-SHA3</strong>, a pure QuickPay post-quantum hash-based signature scheme built exclusively on FIPS 202 <code>SHA3-256</code> with zero elliptic-curve or algebraic trapdoors:
 </p>
+<ul>
+  <li><strong>WOTS+ One-Time Chains:</strong> Each leaf signs the 32-byte <code>SHA3-256</code> message digest as 64 4-bit nibbles (<code>w = 16</code>, <code>WOTS_MAX_STEPS = 15</code>) plus a 3-nibble Winternitz checksum (<code>WOTS_CHAINS = 67</code>), with domain-separated secrets (<code>QP-PQ-OTS</code>) and chain steps (<code>QP-PQ-STEP</code>).</li>
+  <li><strong>128-Leaf Merkle Authentication Tree:</strong> A binary Merkle tree of depth <code>TREE_DEPTH = 7</code> (<code>LEAF_COUNT = 128</code>, leaf tag <code>QP-PQ-LEAF</code>, internal node tag <code>QP-PQ-NODE</code>) commits all 128 one-time public keys into a single 32-byte root, published as the 33-byte <code>0x03 || root</code> public key.</li>
+  <li><strong>Stateful Leaf Binding:</strong> Signing binds <code>leaf_idx = nonce % 128</code>, yielding a 2,372-byte (<code>4744</code>-hex-char) signature. Because each WOTS+ leaf is one-time, each <code>0x03</code> address safely authorizes up to 128 outgoing transactions before rotating to a fresh <code>0x03</code> address. Both mempool admission and block validation enforce <code>derive_qkh_address(pubkey) == tx.from</code> and quantum-only enforcement (from height <code>0</code> on Mainnet and height <code>10000</code> on Testnet).</li>
+</ul>
 <p>
-  For face-to-face retail payments, QuickPay implements the <strong>Quick Pay Barcode</strong> (<code>QPQR1:</code>) mutual counter-signature protocol (<code>script = "515201"</code>):
+  For face-to-face retail payments, QuickPay implements the quantum-upgraded <strong>Quick Pay Barcode</strong> (<code>QPQR-R:</code>) mutual counter-signature protocol (<code>script = "515201"</code>):
 </p>
 <ol>
-  <li><strong>Payer Authorization:</strong> The Payer signs the canonical payload with their private key (128-hex <code>a_sig</code>) and encodes it in QRIS-style TLV framing (<code>QPQR1:&lt;TAG:2&gt;&lt;LEN:3&gt;&lt;VALUE&gt;...</code>) across tags <code>00</code> (version <code>"01"</code>), <code>01</code> (amount), <code>02</code> (fee), <code>03</code> (payer), <code>04</code> (nonce), <code>05</code> (pubkey), <code>06</code> (script), <code>07</code> (<code>a_sig</code>), <code>08</code> (recipient), and <code>63</code> (4-hex <code>QP-Hash256</code> checksum).</li>
-  <li><strong>Recipient Counter-Signature:</strong> The Recipient scans the barcode, validates the Tag <code>63</code> checksum and <code>a_sig</code>, and counter-signs the Payer's <code>a_tx_id</code> with the Recipient's private key (<code>b_pub</code> bound to <code>tx.to</code>, plus 128-hex <code>b_sig</code>), forming a 322-hex-char mutual signature (<code>a_sig || b_pub || b_sig</code>) before broadcasting to the network.</li>
+  <li><strong>Payer Authorization (<code>QPQR-R:</code>):</strong> The Payer signs the canonical payload with their <code>0x03</code> private key (4744-hex <code>a_sig</code>) and encodes it in upgraded 5-digit-length TLV framing (<code>QPQR-R:&lt;TAG:2&gt;&lt;LEN:5&gt;&lt;VALUE&gt;...</code>) across tags <code>00</code> (version <code>"01"</code>), <code>01</code> (amount), <code>02</code> (fee), <code>03</code> (payer), <code>04</code> (nonce), <code>05</code> (pubkey), <code>06</code> (script), <code>07</code> (<code>a_sig</code>), <code>08</code> (recipient), and <code>63</code> (4-hex <code>QP-Hash256</code> checksum over <code>body || "6300004"</code>). For optical QR rendering, compact <code>QPQR-R:B&lt;Base45&gt;</code> packs the binary fields into an ISO 18004 Version 40-L Alphanumeric QR matrix (<code>177&times;177</code>).</li>
+  <li><strong>Recipient Counter-Signature:</strong> The Recipient scans or pastes the <code>QPQR-R:</code> payload, validates the checksum and <code>a_sig</code>, and counter-signs the Payer's <code>a_tx_id</code> with the Recipient's <code>0x03</code> key (<code>b_pub || b_sig</code>), forming a 9,554-hex-char mutual signature (<code>a_sig || b_pub || b_sig</code>) verified by <code>P2PTxQKH::is_full_pq_signed()</code> before broadcasting.</li>
 </ol>
 
 <h2>3. QKH-TLV-3S Wire Format and TLV Schema</h2>
@@ -244,7 +249,7 @@
     <tr><td><code>04</code></td><td>Merkle Root</td><td>64-char hex</td><td>Commitment Tree root over <code>coinbase_tx_id</code> and P2P <code>tx_id</code>s</td></tr>
     <tr><td><code>10</code></td><td>Timestamp</td><td>Integer string</td><td>Unix epoch seconds (<code>&gt; MTP-11</code> when height &ge; 11, <code>&le; now + 300s</code>)</td></tr>
     <tr><td><code>11</code></td><td>Miner QKH</td><td>Base58 string</td><td>Miner payout address (<code>Qh...</code>)</td></tr>
-    <tr><td><code>12</code></td><td>Coinbase Amount</td><td>8-decimal string</td><td>Block subsidy &le; scheduled reward (100 QP, halved every 1,111,111 blocks)</td></tr>
+    <tr><td><code>12</code></td><td>Coinbase Amount</td><td>8-decimal string</td><td>Block subsidy &le; scheduled reward (100 QPC/QP, halved every 1,111,111 blocks)</td></tr>
     <tr><td><code>20</code></td><td>Difficulty Prefix</td><td>Hex string</td><td>ASERT-derived leading hex prefix for valid PoW</td></tr>
     <tr><td><code>21</code></td><td>Nonce</td><td>Integer string</td><td>Proof-of-Work search nonce</td></tr>
     <tr><td><code>30</code></td><td>P2P TX Count</td><td>Integer string</td><td><code>"0"</code> for Method <code>"0"</code>; exact count (&ge;1) for Method <code>"1"</code></td></tr>
@@ -327,9 +332,10 @@
   QuickPay operates across three isolated networks distinguished by Tag <code>00</code>: <strong>Mainnet</strong> (<code>"00"</code>, 45s target block time), <strong>Testnet</strong> (<code>"01"</code>, 10s target block time), and <strong>Regtest</strong> (<code>"02"</code>, 10s target block time). Nodes discover peers, measure round-trip latency via <code>PING</code>/<code>PONG</code>, synchronize via batched inventory (<code>BATCHINV</code>) and pipelined <code>GETDATA</code>, and resolve competing forks using the highest cumulative valid-work chain rule.
 </p>
 <ul>
-  <li><strong>Subsidy &amp; Halving:</strong> Block rewards start at <code>100.00000000</code> QP and halve every <code>1,111,111</code> blocks (<code>~222,222,200</code> QP total supply cap).</li>
+  <li><strong>Subsidy &amp; Halving:</strong> Block rewards start at <code>100.00000000</code> QPC (Mainnet) / QP (Testnet) and halve every <code>1,111,111</code> blocks (<code>~222,222,200</code> total supply cap).</li>
   <li><strong>Coinbase Maturity:</strong> Newly mined rewards remain locked until <code>coinbase_maturity</code> confirmations (100 blocks on Mainnet, 20 on Testnet, 5 on Regtest) to prevent chain-reorganization double-spends.</li>
-  <li><strong>Fee-per-Weight &amp; Estimation:</strong> Mempool admission enforces a minimum fee-per-weight floor (<code>100</code> base units per weight byte) and provides 1–10 block target fee estimation (<code>estimatefee</code>).</li>
+  <li><strong>Fee-per-Weight &amp; Estimation:</strong> Mempool admission enforces a minimum fee-per-weight floor (<code>100</code> QPCu/byte on Mainnet; <code>100</code> QPu/byte on Testnet) and provides 1–10 block target fee estimation (<code>estimatefee</code>).</li>
+  <li><strong>Quantum-Only Protocol Upgrades:</strong> Mainnet (<code>"00"</code>) enforces <code>QP-PQ-SHA3</code> &amp; <code>QPQR-R</code> quantum-only transactions from Genesis (height <code>0</code>). Testnet (<code>"01"</code>) activated <code>QP-PQ-SHA3</code> (v4) at height <code>9500</code> and quantum-only enforcement (v5) at height <code>10000</code>.</li>
   <li><strong>ASERT Difficulty Adjustment:</strong> Difficulty adjusts exponentially per block against target spacing and half-life (<code>3600s</code> Mainnet, <code>300s</code> Testnet, <code>60s</code> Regtest), stepping hex-prefix length within network bounds.</li>
   <li><strong>Timestamp &amp; Reorg Hardening:</strong> Blocks must satisfy <code>timestamp &gt; MTP-11</code> (when height &ge; 11) and <code>timestamp &le; now + 300s</code>. Reorganizations are bounded by consensus checkpoints and <code>MAX_REORG_DEPTH = 100</code> blocks, while orphan blocks are capped at 8 per parent hash and 256 globally.</li>
 </ul>
@@ -339,20 +345,20 @@
   To bound network propagation latency, block weight is capped at <code>max_block_weight = 100000</code>, summing the Segment 1 TLV size, 16-byte framing overhead, and per-transaction weight (<code>len(tx_json) + 16</code> when signed). Persisted blocks are stored atomically by validated 64-character lowercase hex hash to prevent path-traversal attacks and reloaded deterministically on startup, while the JSON-RPC server enforces a <code>3000ms</code> client socket timeout.
 </p>
 <p>
-  For collaborative mining, QuickPay supports both <strong>Public</strong> and token-gated <strong>Private</strong> mining pools. The pool coordinator assigns non-overlapping nonce leases to workers at an easier share difficulty, verifies shares in O(1), credits proportional payouts, and immediately broadcasts full <code>QKH-TLV-3S</code> blocks whenever a share satisfies the network difficulty target. End users interact through the <strong>QuickPay Core Wallet</strong> (Qt 6), featuring coin control, live node/peer inspection, fee selection, and auto-triggered <code>QPQR1:</code> barcode generation.
+  For collaborative mining, QuickPay supports both <strong>Public</strong> and token-gated <strong>Private</strong> mining pools. The pool coordinator assigns non-overlapping nonce leases to workers at an easier share difficulty, verifies shares in O(1), credits proportional payouts, and immediately broadcasts full <code>QKH-TLV-3S</code> blocks whenever a share satisfies the network difficulty target. End users interact through the <strong>QuickPay Core Wallet</strong> (Qt 6) and <strong>QuickPay Mobile Wallet</strong> (Flutter), both defaulting exclusively to <code>0x03</code> quantum-resistant addresses with coin control, live node/peer inspection, PQ-weight fee estimation, and auto-triggered <code>QPQR-R:</code> Version 40-L barcode generation.
 </p>
 
 <h2>7. Conclusion</h2>
 <p>
-  We have presented QuickPay Chain, adapting the deterministic TLV payment philosophy of bank-developed QRIS systems into a self-sovereign, Proof-of-Work blockchain ledger. By combining strict two-segment TLV–JSON wire framing, uniform Double-SHA3-256 commitments, Ed25519-QP asymmetric and mutual <code>QPQR1:</code> signatures, fixed 8-decimal arithmetic, ASERT difficulty adjustment, and hardened timestamp/reorg rules, QuickPay achieves verifiable consensus without centralized clearing intermediaries.
+  We have presented QuickPay Chain, adapting the deterministic TLV payment philosophy of bank-developed QRIS systems into a self-sovereign, post-quantum Proof-of-Work blockchain ledger. By combining strict two-segment TLV–JSON wire framing, uniform Double-SHA3-256 commitments, pure hash-based <code>QP-PQ-SHA3</code> signatures and mutual <code>QPQR-R:</code> barcodes, fixed 8-decimal arithmetic (<code>QPC</code>/<code>QPCu</code> on Mainnet, <code>QP</code>/<code>QPu</code> on Testnet), ASERT difficulty adjustment, and hardened timestamp/reorg rules, QuickPay achieves quantum-resistant verifiable consensus without centralized clearing intermediaries.
 </p>
 
 <h2>References</h2>
 <div class="ref">[1] Bank Indonesia &amp; ASPI, <em>Quick Response Code Indonesian Standard (QRIS) Merchant-Presented Specification</em>, 2019.</div>
 <div class="ref">[2] S. Nakamoto, <em>Bitcoin: A Peer-to-Peer Electronic Cash System</em>, 2008.</div>
 <div class="ref">[3] National Institute of Standards and Technology (NIST), <em>SHA-3 Standard: Permutation-Based Hash and Extendable-Output Functions (FIPS PUB 202)</em>, 2015.</div>
-<div class="ref">[4] D. J. Bernstein et al., <em>High-speed high-security signatures (Ed25519)</em>, 2011.</div>
-<div class="ref">[5] QuickPay Chain Research Group, <em>QKH-TLV-3S Hardened Block Specification v1.2.0</em>, 2026.</div>
+<div class="ref">[4] A. Hülsing et al., <em>XMSS: eXtended Merkle Signature Scheme &amp; WOTS+</em> (RFC 8391), 2018.</div>
+<div class="ref">[5] QuickPay Chain Research Group, <em>QKH-TLV-3S &amp; QP-PQ-SHA3 Hardened Block Specification v1.3.0</em>, 2026.</div>
 
 </body>
 </html>
