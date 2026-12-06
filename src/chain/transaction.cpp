@@ -161,6 +161,11 @@ P2PTxQKH P2PTxQKH::from_qr_payload(const std::string& qr_payload) {
 }
 
 void P2PTxQKH::sign(const std::vector<uint8_t>& private_key, const ISignatureScheme& scheme) {
+    if (is_pq_pubkey_hex(pubkey)) {
+        sig = quantum_signature_scheme().sign_with_leaf(
+            private_key, signing_payload_bytes(), static_cast<uint32_t>(nonce));
+        return;
+    }
     sig = scheme.sign(private_key, signing_payload_bytes());
 }
 
@@ -170,7 +175,10 @@ void P2PTxQKH::counter_sign_recipient(const std::vector<uint8_t>& recipient_priv
     if (!is_qr_mutual()) {
         throw std::invalid_argument("Transaction is not a 2-party QR mutual payment");
     }
-    if (!scheme.verify(pubkey, signing_payload_bytes(), sig)) {
+    const bool payer_ok = is_pq_pubkey_hex(pubkey)
+        ? quantum_signature_scheme().verify(pubkey, signing_payload_bytes(), sig)
+        : scheme.verify(pubkey, signing_payload_bytes(), sig);
+    if (!payer_ok) {
         throw std::invalid_argument("Payer signature in QR is invalid");
     }
     try {
@@ -184,27 +192,56 @@ void P2PTxQKH::counter_sign_recipient(const std::vector<uint8_t>& recipient_priv
     }
     std::string a_tx_id = tx_id();
     std::vector<uint8_t> msg(a_tx_id.begin(), a_tx_id.end());
-    std::string b_sig = scheme.sign(recipient_privkey, msg);
+    std::string b_sig = is_pq_pubkey_hex(recipient_pubkey_hex)
+        ? quantum_signature_scheme().sign(recipient_privkey, msg)
+        : scheme.sign(recipient_privkey, msg);
     sig = sig + recipient_pubkey_hex + b_sig;
 }
 
 bool P2PTxQKH::verify_signature(const ISignatureScheme& scheme) const {
+    const bool payer_pq = is_pq_pubkey_hex(pubkey);
     if (!is_qr_mutual()) {
+        if (payer_pq) {
+            return quantum_signature_scheme().verify(pubkey, signing_payload_bytes(), sig);
+        }
         return scheme.verify(pubkey, signing_payload_bytes(), sig);
     }
-    size_t sig_hex_len = (scheme.name() == "QP-Ed25519-SHA3") ? 128 : 64;
-    size_t two_sigs = sig_hex_len * 2;
-    if (sig.size() != two_sigs + 64 && sig.size() != two_sigs + 66 && sig.size() != two_sigs + 130) {
+    size_t a_sig_len = payer_pq
+        ? QuantumHashSignatureScheme::SIG_HEX_LEN
+        : ((scheme.name() == "QP-Ed25519-SHA3") ? 128 : 64);
+    if (sig.size() <= a_sig_len + 66) {
         return false;
     }
-    std::string a_sig = sig.substr(0, sig_hex_len);
-    size_t b_pub_len = sig.size() - two_sigs;
-    std::string b_pub = sig.substr(sig_hex_len, b_pub_len);
-    std::string b_sig = sig.substr(sig_hex_len + b_pub_len, sig_hex_len);
+    std::string a_sig = sig.substr(0, a_sig_len);
+    const bool payer_ok = payer_pq
+        ? quantum_signature_scheme().verify(pubkey, signing_payload_bytes(), a_sig)
+        : scheme.verify(pubkey, signing_payload_bytes(), a_sig);
+    if (!payer_ok) {
+        return false;
+    }
 
-    if (!scheme.verify(pubkey, signing_payload_bytes(), a_sig)) {
+    std::string rest = sig.substr(a_sig_len);
+    size_t b_pub_len = 0;
+    for (size_t cand : {size_t{66}, size_t{64}, size_t{130}}) {
+        if (rest.size() > cand) {
+            std::string cand_pub = rest.substr(0, cand);
+            std::string cand_sig = rest.substr(cand);
+            bool expect_pq = is_pq_pubkey_hex(cand_pub);
+            size_t expect_sig_len = expect_pq
+                ? QuantumHashSignatureScheme::SIG_HEX_LEN
+                : ((scheme.name() == "QP-Ed25519-SHA3") ? 128 : 64);
+            if (cand_sig.size() == expect_sig_len) {
+                b_pub_len = cand;
+                break;
+            }
+        }
+    }
+    if (b_pub_len == 0) {
         return false;
     }
+
+    std::string b_pub = rest.substr(0, b_pub_len);
+    std::string b_sig = rest.substr(b_pub_len);
     try {
         if (derive_qkh_address(hex_to_bytes(b_pub)) != to) {
             return false;
@@ -217,6 +254,9 @@ bool P2PTxQKH::verify_signature(const ISignatureScheme& scheme) const {
     tx_a.sig = a_sig;
     std::string a_tx_id = tx_a.tx_id();
     std::vector<uint8_t> msg(a_tx_id.begin(), a_tx_id.end());
+    if (is_pq_pubkey_hex(b_pub)) {
+        return quantum_signature_scheme().verify(b_pub, msg, b_sig);
+    }
     return scheme.verify(b_pub, msg, b_sig);
 }
 

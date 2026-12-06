@@ -492,6 +492,66 @@ static void test_qkpk_pack_storage_and_trusted_load() {
     fs::remove_all(tmp_dir, ec);
 }
 
+static void test_quantum_resistant_pq_sha3() {
+    assert(active_protocol_at("01", 9499).version == 3);
+    assert(active_protocol_at("01", 9500).version == 4);
+    assert(std::string(active_protocol_at("01", 9500).name) == "QP-PQ-SHA3 Quantum Resistance");
+    assert(is_protocol_active("01", 9500, 4));
+
+    std::vector<uint8_t> sk_pq(32, 0x77);
+    std::vector<uint8_t> pk_pq = derive_pq_public_key(sk_pq);
+    assert(pk_pq.size() == 33 && pk_pq[0] == 0x03);
+    std::string pk_pq_hex = bytes_to_hex(pk_pq);
+    assert(is_pq_pubkey_hex(pk_pq_hex));
+    std::string pq_addr = derive_qkh_address(pk_pq);
+    assert(is_valid_qkh_address(pq_addr));
+
+    std::vector<uint8_t> sk_bob(32, 0x78);
+    std::vector<uint8_t> pk_bob = derive_ed25519_public_key(sk_bob);
+    std::string bob_addr = derive_qkh_address(pk_bob);
+
+    P2PTxQKH pq_tx;
+    pq_tx.from = pq_addr;
+    pq_tx.to = bob_addr;
+    pq_tx.amount = Decimal::parse("5.00000000");
+    pq_tx.fee = Decimal::parse("0.00500000");
+    pq_tx.nonce = 0;
+    pq_tx.script = "76a91403";
+    pq_tx.pubkey = pk_pq_hex;
+    pq_tx.sign(sk_pq);
+    assert(pq_tx.sig.size() == QuantumHashSignatureScheme::SIG_HEX_LEN);
+    assert(pq_tx.verify_signature());
+
+    P2PTxQKH tampered = pq_tx;
+    tampered.amount = Decimal::parse("6.00000000");
+    assert(!tampered.verify_signature());
+
+    P2PTxQKH pq_qr;
+    pq_qr.from = pq_addr;
+    pq_qr.to = bob_addr;
+    pq_qr.amount = Decimal::parse("2.50000000");
+    pq_qr.fee = Decimal::parse("0.00500000");
+    pq_qr.nonce = 1;
+    pq_qr.script = P2PTxQKH::QR_MUTUAL_SCRIPT;
+    pq_qr.pubkey = pk_pq_hex;
+    pq_qr.sign(sk_pq);
+    pq_qr.counter_sign_recipient(sk_bob, bytes_to_hex(pk_bob));
+    assert(pq_qr.verify_signature());
+
+    QuickPayChain pq_chain("02", DEFAULT_MAX_BLOCK_WEIGHT);
+    uint64_t t0 = 1764835200ULL;
+    Block g = pq_chain.create_genesis(pq_addr, Decimal::parse("100.00000000"), "0", t0);
+    for (uint64_t h = 1; h <= 20; ++h) {
+        Block blk = Block::mine("02", "0", h, pq_chain.tip().header.block_hash, t0 + h * 10,
+                                pq_addr, Decimal::parse("100.00000000"), "0", {});
+        assert(pq_chain.submit_wire_block(blk.serialize_wire()).valid);
+    }
+    Block tx_blk = Block::mine("02", "1", 21, pq_chain.tip().header.block_hash, t0 + 220,
+                               pq_addr, Decimal::parse("100.00000000"), "0", {pq_tx});
+    assert(pq_chain.submit_wire_block(tx_blk.serialize_wire()).valid);
+    assert(pq_chain.balance_of(bob_addr).to_string() == "5.00000000");
+}
+
 int main() {
     test_sha3_256_and_hash256();
     test_decimal_quantization_round_half_up();
@@ -501,6 +561,7 @@ int main() {
     test_qr_payment_protocol_and_bmp();
     test_security_penetration_remediations();
     test_qkpk_pack_storage_and_trusted_load();
+    test_quantum_resistant_pq_sha3();
     std::cout << "ALL QUICKPAY UNIT & ASSERT TAMPER TESTS PASSED\n";
     return 0;
 }

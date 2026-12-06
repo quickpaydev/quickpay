@@ -88,6 +88,32 @@ public:
 
 std::vector<uint8_t> derive_ed25519_public_key(const std::vector<uint8_t>& private_key);
 
+class QuantumHashSignatureScheme final : public ISignatureScheme {
+public:
+    static constexpr size_t WOTS_CHAINS = 67;
+    static constexpr size_t WOTS_MAX_STEPS = 15;
+    static constexpr size_t TREE_DEPTH = 7;
+    static constexpr size_t LEAF_COUNT = (1ULL << TREE_DEPTH); // 128 OTS keys per root
+    static constexpr size_t SIG_HEX_LEN = 8 + (WOTS_CHAINS * 64) + (TREE_DEPTH * 64); // 4744 hex chars
+
+    std::string name() const override { return "QP-PQ-SHA3"; }
+
+    std::string sign(const std::vector<uint8_t>& private_key,
+                     const std::vector<uint8_t>& message) const override;
+
+    std::string sign_with_leaf(const std::vector<uint8_t>& private_key,
+                               const std::vector<uint8_t>& message,
+                               uint32_t leaf_idx) const;
+
+    bool verify(const std::string& pubkey_hex,
+                const std::vector<uint8_t>& message,
+                const std::string& sig_hex) const override;
+};
+
+std::vector<uint8_t> derive_pq_public_key(const std::vector<uint8_t>& private_key);
+bool is_pq_pubkey_hex(const std::string& pubkey_hex);
+
 const ISignatureScheme& default_signature_scheme();
+const QuantumHashSignatureScheme& quantum_signature_scheme();
 
 }

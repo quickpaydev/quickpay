@@ -675,8 +675,218 @@ bool Ed25519SignatureScheme::verify(const std::string& pubkey_hex,
     }
 }
 
+namespace {
+
+void pq_write_le32(uint8_t* dst, uint32_t v) {
+    dst[0] = static_cast<uint8_t>(v & 0xFF);
+    dst[1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+    dst[2] = static_cast<uint8_t>((v >> 16) & 0xFF);
+    dst[3] = static_cast<uint8_t>((v >> 24) & 0xFF);
+}
+
+uint32_t pq_read_le32(const uint8_t* src) {
+    return static_cast<uint32_t>(src[0]) |
+           (static_cast<uint32_t>(src[1]) << 8) |
+           (static_cast<uint32_t>(src[2]) << 16) |
+           (static_cast<uint32_t>(src[3]) << 24);
+}
+
+std::array<uint8_t, QuantumHashSignatureScheme::WOTS_CHAINS> pq_message_nibbles(const std::vector<uint8_t>& message) {
+    Digest32 msg_hash = sha3_256(message);
+    std::array<uint8_t, QuantumHashSignatureScheme::WOTS_CHAINS> nibs{};
+    uint32_t checksum = 0;
+    for (size_t i = 0; i < 32; ++i) {
+        uint8_t hi = (msg_hash[i] >> 4) & 0x0F;
+        uint8_t lo = msg_hash[i] & 0x0F;
+        nibs[i * 2] = hi;
+        nibs[i * 2 + 1] = lo;
+        checksum += (15U - hi) + (15U - lo);
+    }
+    nibs[64] = static_cast<uint8_t>((checksum >> 8) & 0x0F);
+    nibs[65] = static_cast<uint8_t>((checksum >> 4) & 0x0F);
+    nibs[66] = static_cast<uint8_t>(checksum & 0x0F);
+    return nibs;
+}
+
+Digest32 pq_chain_step(const Digest32& cur, uint32_t leaf_idx, uint8_t chain_idx, uint8_t step) {
+    uint8_t buf[10 + 4 + 2 + 32];
+    std::memcpy(buf, "QP-PQ-STEP", 10);
+    pq_write_le32(buf + 10, leaf_idx);
+    buf[14] = chain_idx;
+    buf[15] = step;
+    std::memcpy(buf + 16, cur.data(), 32);
+    return sha3_256(buf, sizeof(buf));
+}
+
+Digest32 pq_ots_secret(const std::vector<uint8_t>& private_key, uint32_t leaf_idx, uint8_t chain_idx) {
+    uint8_t buf[9 + 32 + 4 + 1];
+    std::memcpy(buf, "QP-PQ-OTS", 9);
+    std::memcpy(buf + 9, private_key.data(), 32);
+    pq_write_le32(buf + 41, leaf_idx);
+    buf[45] = chain_idx;
+    return sha3_256(buf, sizeof(buf));
+}
+
+Digest32 pq_merkle_node(const Digest32& left, const Digest32& right) {
+    uint8_t buf[10 + 64];
+    std::memcpy(buf, "QP-PQ-NODE", 10);
+    std::memcpy(buf + 10, left.data(), 32);
+    std::memcpy(buf + 42, right.data(), 32);
+    return sha3_256(buf, sizeof(buf));
+}
+
+Digest32 pq_leaf_hash(const std::vector<uint8_t>& private_key, uint32_t leaf_idx) {
+    std::vector<uint8_t> buf;
+    buf.reserve(10 + 4 + QuantumHashSignatureScheme::WOTS_CHAINS * 32);
+    const char tag[10] = {'Q', 'P', '-', 'P', 'Q', '-', 'L', 'E', 'A', 'F'};
+    buf.insert(buf.end(), tag, tag + 10);
+    uint8_t le[4];
+    pq_write_le32(le, leaf_idx);
+    buf.insert(buf.end(), le, le + 4);
+    for (uint8_t c = 0; c < QuantumHashSignatureScheme::WOTS_CHAINS; ++c) {
+        Digest32 cur = pq_ots_secret(private_key, leaf_idx, c);
+        for (uint8_t s = 0; s < QuantumHashSignatureScheme::WOTS_MAX_STEPS; ++s) {
+            cur = pq_chain_step(cur, leaf_idx, c, s);
+        }
+        buf.insert(buf.end(), cur.begin(), cur.end());
+    }
+    return sha3_256(buf);
+}
+
+std::vector<Digest32> pq_build_merkle_tree(const std::vector<uint8_t>& private_key) {
+    const size_t n = QuantumHashSignatureScheme::LEAF_COUNT;
+    std::vector<Digest32> nodes(2 * n);
+    for (size_t i = 0; i < n; ++i) {
+        nodes[n + i] = pq_leaf_hash(private_key, static_cast<uint32_t>(i));
+    }
+    for (size_t i = n - 1; i >= 1; --i) {
+        nodes[i] = pq_merkle_node(nodes[2 * i], nodes[2 * i + 1]);
+    }
+    return nodes;
+}
+
+} // namespace
+
+std::vector<uint8_t> derive_pq_public_key(const std::vector<uint8_t>& private_key) {
+    if (private_key.size() != 32) {
+        throw std::invalid_argument("QuickPay PQ private key must be 32 bytes");
+    }
+    std::vector<Digest32> tree = pq_build_merkle_tree(private_key);
+    std::vector<uint8_t> out(33);
+    out[0] = 0x03;
+    std::memcpy(out.data() + 1, tree[1].data(), 32);
+    return out;
+}
+
+bool is_pq_pubkey_hex(const std::string& pubkey_hex) {
+    return pubkey_hex.size() == 66 && pubkey_hex[0] == '0' && pubkey_hex[1] == '3' && is_valid_hex(pubkey_hex);
+}
+
+std::string QuantumHashSignatureScheme::sign(const std::vector<uint8_t>& private_key,
+                                             const std::vector<uint8_t>& message) const {
+    Digest32 h = sha3_256(message);
+    uint32_t leaf_idx = pq_read_le32(h.data()) % static_cast<uint32_t>(LEAF_COUNT);
+    return sign_with_leaf(private_key, message, leaf_idx);
+}
+
+std::string QuantumHashSignatureScheme::sign_with_leaf(const std::vector<uint8_t>& private_key,
+                                                       const std::vector<uint8_t>& message,
+                                                       uint32_t leaf_idx) const {
+    if (private_key.size() != 32) {
+        throw std::invalid_argument("QuickPay PQ private key must be 32 bytes");
+    }
+    leaf_idx %= static_cast<uint32_t>(LEAF_COUNT);
+    auto nibs = pq_message_nibbles(message);
+    std::vector<Digest32> tree = pq_build_merkle_tree(private_key);
+
+    std::vector<uint8_t> out;
+    out.reserve(4 + WOTS_CHAINS * 32 + TREE_DEPTH * 32);
+    uint8_t le[4];
+    pq_write_le32(le, leaf_idx);
+    out.insert(out.end(), le, le + 4);
+
+    for (uint8_t c = 0; c < WOTS_CHAINS; ++c) {
+        Digest32 cur = pq_ots_secret(private_key, leaf_idx, c);
+        uint8_t steps = nibs[c];
+        for (uint8_t s = 0; s < steps; ++s) {
+            cur = pq_chain_step(cur, leaf_idx, c, s);
+        }
+        out.insert(out.end(), cur.begin(), cur.end());
+    }
+
+    size_t idx = LEAF_COUNT + leaf_idx;
+    for (size_t level = 0; level < TREE_DEPTH; ++level) {
+        size_t sibling = (idx ^ 1ULL);
+        out.insert(out.end(), tree[sibling].begin(), tree[sibling].end());
+        idx >>= 1;
+    }
+    return bytes_to_hex(out);
+}
+
+bool QuantumHashSignatureScheme::verify(const std::string& pubkey_hex,
+                                        const std::vector<uint8_t>& message,
+                                        const std::string& sig_hex) const {
+    if (message.empty() || !is_pq_pubkey_hex(pubkey_hex) || sig_hex.size() != SIG_HEX_LEN) {
+        return false;
+    }
+    try {
+        std::vector<uint8_t> pk = hex_to_bytes(pubkey_hex);
+        std::vector<uint8_t> sig = hex_to_bytes(sig_hex);
+        if (pk.size() != 33 || pk[0] != 0x03 || sig.size() != SIG_HEX_LEN / 2) {
+            return false;
+        }
+        uint32_t leaf_idx = pq_read_le32(sig.data());
+        if (leaf_idx >= LEAF_COUNT) return false;
+
+        auto nibs = pq_message_nibbles(message);
+        std::vector<uint8_t> leaf_buf;
+        leaf_buf.reserve(10 + 4 + WOTS_CHAINS * 32);
+        const char tag[10] = {'Q', 'P', '-', 'P', 'Q', '-', 'L', 'E', 'A', 'F'};
+        leaf_buf.insert(leaf_buf.end(), tag, tag + 10);
+        leaf_buf.insert(leaf_buf.end(), sig.data(), sig.data() + 4);
+
+        const uint8_t* ptr = sig.data() + 4;
+        for (uint8_t c = 0; c < WOTS_CHAINS; ++c) {
+            Digest32 cur{};
+            std::memcpy(cur.data(), ptr, 32);
+            ptr += 32;
+            for (uint8_t s = nibs[c]; s < WOTS_MAX_STEPS; ++s) {
+                cur = pq_chain_step(cur, leaf_idx, c, s);
+            }
+            leaf_buf.insert(leaf_buf.end(), cur.begin(), cur.end());
+        }
+
+        Digest32 cur_node = sha3_256(leaf_buf);
+        uint32_t pos = leaf_idx;
+        for (size_t level = 0; level < TREE_DEPTH; ++level) {
+            Digest32 sib{};
+            std::memcpy(sib.data(), ptr, 32);
+            ptr += 32;
+            if ((pos & 1U) == 0U) {
+                cur_node = pq_merkle_node(cur_node, sib);
+            } else {
+                cur_node = pq_merkle_node(sib, cur_node);
+            }
+            pos >>= 1;
+        }
+
+        uint8_t diff = 0;
+        for (size_t i = 0; i < 32; ++i) {
+            diff |= (cur_node[i] ^ pk[1 + i]);
+        }
+        return diff == 0;
+    } catch (...) {
+        return false;
+    }
+}
+
 const ISignatureScheme& default_signature_scheme() {
     static const Ed25519SignatureScheme instance;
+    return instance;
+}
+
+const QuantumHashSignatureScheme& quantum_signature_scheme() {
+    static const QuantumHashSignatureScheme instance;
     return instance;
 }
 
