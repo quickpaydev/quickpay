@@ -74,6 +74,14 @@ static std::vector<uint8_t> gui_derive_pubkey(const std::vector<uint8_t>& priv) 
     return derive_ed25519_public_key(priv);
 }
 
+static bool gui_verify_priv_matches_pub(const std::vector<uint8_t>& priv, const std::string& pub_hex) {
+    if (priv.size() != 32) return false;
+    if (is_pq_pubkey_hex(pub_hex)) {
+        return bytes_to_hex(derive_pq_public_key(priv)) == pub_hex;
+    }
+    return bytes_to_hex(derive_ed25519_public_key(priv)) == pub_hex;
+}
+
 static std::vector<uint8_t> gui_random_bytes(size_t count) {
     std::random_device rd;
     std::vector<uint8_t> out(count);
@@ -884,7 +892,8 @@ private:
 
     void setup_menus() {
         QMenu* file_menu = menuBar()->addMenu("&File");
-        file_menu->addAction("&New Address...", this, [this]() { create_new_address(); });
+        file_menu->addAction("&New Address...", this, [this]() { create_new_address(false); });
+        file_menu->addAction("New &Quantum Address (PQ)...", this, [this]() { create_new_address(true); });
         file_menu->addAction("&Import Private Key...", this, [this]() { import_private_key(); });
         file_menu->addAction("&Export Private Key...", this, [this]() { export_private_key(); });
         file_menu->addAction("&Lock / Encrypt Wallet...", this, [this]() { toggle_wallet_lock(); });
@@ -1368,14 +1377,20 @@ private:
         lock_or_encrypt_wallet_dialog();
     }
 
-    void create_new_address() {
+    void create_new_address(bool quantum_pq = false) {
         if (!ensure_wallet_unlocked()) return;
         bool ok = false;
-        QString lbl = QInputDialog::getText(this, "New Address", "Label (optional):", QLineEdit::Normal, "", &ok);
+        QString lbl = QInputDialog::getText(
+            this,
+            quantum_pq ? "New Quantum-Resistant Address (0x03)" : "New Address",
+            "Label (optional):",
+            QLineEdit::Normal,
+            quantum_pq ? "PQ-Wallet" : "",
+            &ok);
         if (!ok) return;
         try {
             auto priv = gui_random_privkey();
-            auto pub = gui_derive_pubkey(priv);
+            auto pub = quantum_pq ? derive_pq_public_key(priv) : gui_derive_pubkey(priv);
             std::string addr = derive_qkh_address(pub);
             wallet_entries_.push_back({lbl.trimmed().toStdString(), addr, bytes_to_hex(pub), bytes_to_hex(priv)});
             save_all_wallets();
@@ -1614,12 +1629,14 @@ private:
         auto* addr_row = new QHBoxLayout();
         active_addr_combo_ = new QComboBox();
         auto* new_addr_btn = new QPushButton("New Address");
+        auto* new_pq_btn = new QPushButton("New Quantum Addr");
         auto* copy_addr_btn = new QPushButton("Copy Address");
         auto* export_key_btn = new QPushButton("Export / Dump Key");
         lock_wallet_btn_ = new QPushButton("Encrypt & Lock");
         addr_row->addWidget(new QLabel("Active Address:"));
         addr_row->addWidget(active_addr_combo_, 1);
         addr_row->addWidget(new_addr_btn);
+        addr_row->addWidget(new_pq_btn);
         addr_row->addWidget(copy_addr_btn);
         addr_row->addWidget(export_key_btn);
         addr_row->addWidget(lock_wallet_btn_);
@@ -1653,7 +1670,8 @@ private:
         });
 
         connect(active_addr_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { refresh_all(); });
-        connect(new_addr_btn, &QPushButton::clicked, this, [this]() { create_new_address(); });
+        connect(new_addr_btn, &QPushButton::clicked, this, [this]() { create_new_address(false); });
+        connect(new_pq_btn, &QPushButton::clicked, this, [this]() { create_new_address(true); });
         connect(copy_addr_btn, &QPushButton::clicked, this, [this]() {
             QString a = active_addr_combo_->currentData().toString();
             if (!a.isEmpty()) QApplication::clipboard()->setText(a);
@@ -1950,7 +1968,7 @@ private:
                 if (!amt.is_positive()) throw std::runtime_error("Amount must be greater than fee");
 
                 std::vector<uint8_t> priv_bytes = hex_to_bytes(e->privkey_hex);
-                if (priv_bytes.size() != 32 || bytes_to_hex(derive_ed25519_public_key(priv_bytes)) != e->pubkey_hex) {
+                if (!gui_verify_priv_matches_pub(priv_bytes, e->pubkey_hex)) {
                     throw std::runtime_error("Legacy pre-Ed25519 wallet address detected. Create a new address in QuickPay Core Wallet v1.1.0 to send.");
                 }
 
@@ -1960,7 +1978,7 @@ private:
                 tx.amount = amt;
                 tx.fee = fee;
                 tx.nonce = nonce;
-                tx.script = "76a91400";
+                tx.script = is_pq_pubkey_hex(e->pubkey_hex) ? "76a91403" : "76a91400";
                 tx.pubkey = e->pubkey_hex;
                 tx.sign(priv_bytes);
 
@@ -2128,7 +2146,7 @@ private:
                 uint64_t nonce = static_cast<uint64_t>(rpc_call("getbalance", bp).as_object().at("nonce").as_int());
 
                 std::vector<uint8_t> priv_bytes = hex_to_bytes(e->privkey_hex);
-                if (priv_bytes.size() != 32 || bytes_to_hex(derive_ed25519_public_key(priv_bytes)) != e->pubkey_hex) {
+                if (!gui_verify_priv_matches_pub(priv_bytes, e->pubkey_hex)) {
                     clear_barcode_preview();
                     return;
                 }
@@ -2228,12 +2246,14 @@ private:
                 const GuiWalletEntry* rec = find_wallet_entry(rec_addr);
                 if (!rec) throw std::runtime_error("Select Recipient's address in your wallet");
                 std::vector<uint8_t> rec_priv = hex_to_bytes(rec->privkey_hex);
-                if (rec_priv.size() != 32 || bytes_to_hex(derive_ed25519_public_key(rec_priv)) != rec->pubkey_hex) {
+                if (!gui_verify_priv_matches_pub(rec_priv, rec->pubkey_hex)) {
                     throw std::runtime_error("Selected Recipient address uses legacy pre-Ed25519 key format. Generate a new Recipient address first.");
                 }
                 P2PTxQKH tx = P2PTxQKH::from_qr_payload(qr_scan_input_->toPlainText().trimmed().toStdString());
-                if (derive_qkh_address(hex_to_bytes(tx.pubkey)) != tx.from ||
-                    !default_signature_scheme().verify(tx.pubkey, tx.signing_payload_bytes(), tx.sig)) {
+                const bool payer_sig_ok = is_pq_pubkey_hex(tx.pubkey)
+                    ? quantum_signature_scheme().verify(tx.pubkey, tx.signing_payload_bytes(), tx.sig)
+                    : default_signature_scheme().verify(tx.pubkey, tx.signing_payload_bytes(), tx.sig);
+                if (derive_qkh_address(hex_to_bytes(tx.pubkey)) != tx.from || !payer_sig_ok) {
                     throw std::runtime_error("Payer signature in Quick Pay Barcode is invalid");
                 }
                 if (tx.to != rec->address) {
