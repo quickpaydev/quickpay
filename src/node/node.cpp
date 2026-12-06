@@ -75,9 +75,6 @@ void QuickPayNode::load_from_store() {
         if (!res.valid) {
             throw std::runtime_error("Corrupt block store at " + h + ": " + res.reason);
         }
-        if (chain_.empty() || chain_.tip().header.block_hash != h) {
-            throw std::runtime_error("Corrupt block store hash mismatch at " + h);
-        }
     }
 }
 

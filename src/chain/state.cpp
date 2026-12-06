@@ -505,12 +505,11 @@ ValidationResult QuickPayChain::load_trusted_wire_block(const std::string& wire_
         return ValidationResult::fail(2, std::string("Block decode error: ") + e.what());
     }
 
-    if (block.header.index != blocks_.size()) {
-        return ValidationResult::fail(6, "Trusted block index mismatch");
-    }
     const std::string expected_prev = blocks_.empty() ? std::string(64, '0') : blocks_.back().header.block_hash;
-    if (block.header.prev_block_hash != expected_prev) {
-        return ValidationResult::fail(6, "Trusted block prev_block_hash mismatch");
+    if (block.header.index != blocks_.size() || block.header.prev_block_hash != expected_prev) {
+        ValidationResult cf = validate_context_free(block, seg1, seg2);
+        if (!cf.valid) return cf;
+        return try_connect_or_reorg(block);
     }
     auto cp_it = checkpoints_.find(block.header.index);
     if (cp_it != checkpoints_.end() && cp_it->second != block.header.block_hash) {
